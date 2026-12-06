@@ -1,8 +1,9 @@
 # Create your own Slack app from this file: https://api.slack.com/apps > Create New App > From a manifest.
 # Each person makes their own app. Two processes on one app in Socket Mode would each get only part of the events.
 #
-# Added in phase 1 so you set the app up once: the seed scripts need channels:manage, channels:join and
-# chat:write.customize. Phase 2 will add the message shortcut (needs the commands scope) and may extend this file; reinstall the app after any scope change.
+# Phase 1 added channels:manage, channels:join and chat:write.customize for the seed scripts.
+# Phase 2 added the message shortcut (needs the commands scope). Reinstall the app after any scope or
+# shortcut change, then copy the bot token again if Slack shows a new one.
 display_information:
   name: Client Request Assistant
   description: Prototype. Watches an approved client channel and proposes next actions to the PM. Tested on synthetic data only.
@@ -10,6 +11,11 @@ features:
   bot_user:
     display_name: Client Request Assistant
     always_online: true
+  shortcuts:
+    - name: Send to assistant
+      type: message
+      callback_id: send_to_assistant
+      description: Make a card for this message
   app_home:
     home_tab_enabled: true
     messages_tab_enabled: true
@@ -25,6 +31,7 @@ oauth_config:
       - groups:read
       - chat:write
       - chat:write.customize
+      - commands
       - im:write
       - im:history
       - users:read

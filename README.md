@@ -11,13 +11,13 @@ project manager's approval.
 
 ## Status
 
-Built in phases. Phases 0 and 1 exist so far.
+Built in phases. Phases 0 to 2 exist so far.
 
 | Phase | Work | State |
 | --- | --- | --- |
 | 0 | Repository, config loader, `check-setup` | Done |
-| 1 | Synthetic workspaces, seed and reset scripts | Built; tested offline only, not yet run on live workspaces |
-| 2 | Slack skeleton: events, dedupe, test card | Not started |
+| 1 | Synthetic workspaces, seed and reset scripts | Done; run on live workspaces |
+| 2 | Slack skeleton: events, dedupe, test card | Built; tested offline only, not yet run against live Slack |
 | 3 | Read tools, `propose_actions`, policy rules | Not started |
 | 4 | Agent loop on OpenRouter | Not started |
 | 5 | Approval card and executor | Not started |
@@ -38,7 +38,7 @@ unless a tool returned it for the current message.
 
 You need Node 20.12 or later, and your own throwaway Slack, Linear and Notion workspaces plus an
 OpenRouter key. Each person creates their own Slack app: two processes on one app in Socket Mode would
-each receive only part of the events. `slack-manifest.yaml` is the app definition (phase 2 may extend it).
+each receive only part of the events. `slack-manifest.yaml` is the app definition (phase 2 added the message shortcut and the `commands` scope: update and reinstall your app if you made it earlier).
 
 ```bash
 npm install
@@ -54,6 +54,20 @@ checks the files only.
 
 Synthetic workspaces: `npm run seed-demo`, `npm run verify-demo`, `npm run reset-demo`. Setup is in
 [docs/synthetic-workspaces.md](docs/synthetic-workspaces.md).
+
+### Run the Slack skeleton (phase 2)
+
+```bash
+npm start
+```
+
+`npm start` connects to Slack over Socket Mode. Each message a person posts in a configured channel
+becomes a card in the PM's DMs with the app (message, link, a placeholder draft, and Approve, Edit and
+Reject buttons). Phase 2 only proves the plumbing: the buttons are logged and update the card, and
+nothing is sent to the client or written to Linear or Notion. You can also right-click a message and
+choose "Send to assistant" (PM only). `npm run show-log` prints every logged click. Events are stored in
+SQLite (`data/assistant.db`) so Slack retries do not make a second card, and an event that was accepted
+but not finished is picked up again after a restart. The OpenRouter settings are not needed yet.
 
 Other commands: `npm test` (no network, no keys needed) and `npm run typecheck`.
 
