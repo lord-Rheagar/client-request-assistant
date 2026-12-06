@@ -25,6 +25,8 @@ export interface Deps {
   acceptSyntheticPersonas?: boolean;
   /** This app's own bot_id (from auth.test). Persona posts count only when they come from it. */
   ownBotId?: string;
+  /** This app's id. Posts made with the app's user tokens carry it (with a different bot_id per token). */
+  ownAppId?: string;
   log: (msg: string, fields?: Record<string, unknown>) => void;
 }
 
@@ -40,6 +42,7 @@ export interface MessageEventPayload {
   bot_id?: string;
   subtype?: string;
   username?: string;
+  app_id?: string;
   text?: string;
 }
 
@@ -93,12 +96,24 @@ export async function processEvent(deps: Deps, eventId: string): Promise<void> {
 function skipReason(deps: Deps, e: MessageEventPayload): string | null {
   if (!engagementFor(deps.config, e.channel)) return "channel is not in the config";
   const persona = deps.acceptSyntheticPersonas === true && isSyntheticPersona(e, deps.ownBotId);
-  if (!persona && (e.bot_id || e.user === deps.botUserId)) return "message from a bot";
+  const viaApp = postedViaAppForRosterMember(deps, e);
+  if (!persona && !viaApp && (e.bot_id || e.user === deps.botUserId)) return "message from a bot";
   if (!persona && !ACCEPTED_SUBTYPES.has(e.subtype)) return `subtype ${e.subtype}`;
   if (persona && e.subtype && e.subtype !== "bot_message" && !ACCEPTED_SUBTYPES.has(e.subtype)) return `subtype ${e.subtype}`;
   if (!persona && !e.user) return "no author";
   if (!e.text?.trim()) return "no text";
   return null;
+}
+
+/**
+ * Slack marks a post made with one of this app's user tokens (demo-say, real accounts) with the person's
+ * user id and the app's own app_id. It counts as that person only when the app_id is this app's own and
+ * the person is on the engagement's roster, so no other app can pass as a member.
+ */
+export function postedViaAppForRosterMember(deps: Deps, e: MessageEventPayload): boolean {
+  if (!deps.ownAppId || e.app_id !== deps.ownAppId || !e.user || e.user === deps.botUserId) return false;
+  const eng = engagementFor(deps.config, e.channel);
+  return Boolean(eng?.roster.some((r) => r.slack === e.user));
 }
 
 interface CardSource {

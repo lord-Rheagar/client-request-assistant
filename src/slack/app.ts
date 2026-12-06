@@ -78,6 +78,8 @@ export async function startSlackApp(opts: {
   const auth = await app.client.auth.test();
   if (!auth.user_id) throw new Error("Slack auth.test did not return the bot's user id");
 
+  const ownAppId = auth.bot_id ? (await app.client.bots.info({ bot: auth.bot_id })).bot?.app_id : undefined;
+
   const deps: Deps = {
     store: opts.store,
     slack: slackApi(app.client),
@@ -85,6 +87,7 @@ export async function startSlackApp(opts: {
     botUserId: auth.user_id,
     acceptSyntheticPersonas: opts.acceptSyntheticPersonas,
     ownBotId: auth.bot_id,
+    ownAppId,
     log: opts.log,
   };
   const queue = new KeyedQueue((key, err) => opts.log("queue job crashed", { key, error: String(err) }));

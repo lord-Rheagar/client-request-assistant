@@ -423,4 +423,25 @@ describe("demo persona posts", () => {
     await receive(deps, "Ev1", persona());
     assert.equal(slack.posted.length, 0);
   });
+
+  describe("posts made through this app's user tokens", () => {
+    const viaToken = (over: Partial<MessageEventPayload> = {}) => msg({ bot_id: "B0PERTOKEN", app_id: "A0OWNAPP01", user: CLIENT, ...over });
+
+    it("count as the roster member who wrote them", async () => {
+      const { deps, slack } = setup();
+      deps.ownAppId = "A0OWNAPP01";
+      await receive(deps, "Ev1", viaToken());
+      assert.equal(slack.posted.length, 1);
+      assert.match(JSON.stringify(slack.posted[0]!.blocks), new RegExp(`<@${CLIENT}>`));
+    });
+
+    it("do not count from another app, or for someone not on the roster, or for the bot's own user", async () => {
+      const { deps, slack } = setup();
+      deps.ownAppId = "A0OWNAPP01";
+      await receive(deps, "Ev1", viaToken({ app_id: "A0OTHERAPP" }));
+      await receive(deps, "Ev2", viaToken({ user: "U0STRANGER01" }));
+      await receive(deps, "Ev3", viaToken({ user: BOT }));
+      assert.equal(slack.posted.length, 0);
+    });
+  });
 });
