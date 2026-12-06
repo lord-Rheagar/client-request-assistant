@@ -1,0 +1,47 @@
+# Create your own Slack app from this file: https://api.slack.com/apps > Create New App > From a manifest.
+# Each person makes their own app. Two processes on one app in Socket Mode would each get only part of the events.
+#
+# Added in phase 1 so you set the app up once: the seed scripts need channels:manage, channels:join and
+# chat:write.customize. Phase 2 may trim or extend this file; reinstall the app after any scope change.
+display_information:
+  name: Client Request Assistant (prototype)
+  description: Prototype. Watches an approved client channel and proposes next actions to the PM. Synthetic data only.
+features:
+  bot_user:
+    display_name: Client Request Assistant
+    always_online: true
+  app_home:
+    home_tab_enabled: true
+    messages_tab_enabled: true
+    messages_tab_read_only_enabled: false
+  shortcuts:
+    - name: Send to Client Request Assistant
+      type: message
+      callback_id: send_to_assistant
+      description: Ask the assistant to handle this message
+oauth_config:
+  scopes:
+    bot:
+      - channels:history
+      - channels:read
+      - channels:manage
+      - channels:join
+      - groups:history
+      - groups:read
+      - chat:write
+      - chat:write.customize
+      - im:write
+      - im:history
+      - users:read
+      - reactions:write
+settings:
+  event_subscriptions:
+    bot_events:
+      - message.channels
+      - message.groups
+      - message.im
+  interactivity:
+    is_enabled: true
+  org_deploy_enabled: false
+  socket_mode_enabled: true
+  token_rotation_enabled: false

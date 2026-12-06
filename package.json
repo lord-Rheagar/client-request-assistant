@@ -11,6 +11,9 @@
   "scripts": {
     "check-setup": "tsx scripts/check-setup.ts",
     "check-setup:offline": "tsx scripts/check-setup.ts --offline",
+    "seed-demo": "tsx scripts/seed-demo.ts",
+    "reset-demo": "tsx scripts/reset-demo.ts",
+    "verify-demo": "tsx scripts/verify-demo.ts",
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test \"test/**/*.test.ts\""
   },

@@ -11,12 +11,12 @@ project manager's approval.
 
 ## Status
 
-Built in phases. Only phase 0 exists so far.
+Built in phases. Phases 0 and 1 exist so far.
 
 | Phase | Work | State |
 | --- | --- | --- |
 | 0 | Repository, config loader, `check-setup` | Done |
-| 1 | Synthetic workspaces, seed and reset scripts | Not started |
+| 1 | Synthetic workspaces, seed and reset scripts | Built; tested offline only, not yet run on live workspaces |
 | 2 | Slack skeleton: events, dedupe, test card | Not started |
 | 3 | Read tools, `propose_actions`, policy rules | Not started |
 | 4 | Agent loop on OpenRouter | Not started |
@@ -38,7 +38,7 @@ unless a tool returned it for the current message.
 
 You need Node 20.12 or later, and your own throwaway Slack, Linear and Notion workspaces plus an
 OpenRouter key. Each person creates their own Slack app: two processes on one app in Socket Mode would
-each receive only part of the events. The Slack app manifest arrives in phase 2.
+each receive only part of the events. `slack-manifest.yaml` is the app definition (phase 2 may extend it).
 
 ```bash
 npm install
@@ -51,6 +51,9 @@ npm run check-setup
 (OpenRouter key and tool-calling support for your model, Slack tokens, channel and people, Linear team and
 workflow states, Notion page access). It exits 1 if anything needs fixing. `npm run check-setup:offline`
 checks the files only.
+
+Synthetic workspaces: `npm run seed-demo`, `npm run verify-demo`, `npm run reset-demo`. Setup is in
+[docs/synthetic-workspaces.md](docs/synthetic-workspaces.md).
 
 Other commands: `npm test` (no network, no keys needed) and `npm run typecheck`.
 
