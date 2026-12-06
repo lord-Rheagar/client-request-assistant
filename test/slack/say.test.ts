@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { SCENARIOS, sayParams } from "../../src/demo/say.ts";
+import { SCENARIOS, sayParams, userTokenFor } from "../../src/demo/say.ts";
 
 describe("demo-say", () => {
   it("names posts the way seed-demo does", () => {
@@ -14,5 +14,13 @@ describe("demo-say", () => {
   it("covers the scenarios with fictional personas only", () => {
     for (const s of Object.values(SCENARIOS)) assert.doesNotThrow(() => sayParams({ channel: "C1", persona: s.as, text: s.text }));
     assert.equal(Object.keys(SCENARIOS).length, 7);
+  });
+
+  it("uses a real account's token only when it looks like a user token", () => {
+    assert.equal(userTokenFor("dana", { SLACK_USER_TOKEN_DANA: "xoxp-123" }), "xoxp-123");
+    assert.equal(userTokenFor("Dana", { SLACK_USER_TOKEN_DANA: " xoxp-123 " }), "xoxp-123");
+    assert.equal(userTokenFor("dana", { SLACK_USER_TOKEN_DANA: "xoxb-bot" }), null);
+    assert.equal(userTokenFor("dana", {}), null);
+    assert.equal(userTokenFor("mallory", { SLACK_USER_TOKEN_MALLORY: "xoxp-1" }), null);
   });
 });

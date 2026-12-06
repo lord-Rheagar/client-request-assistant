@@ -70,3 +70,13 @@ export function sayParams(a: { channel: string; persona: string; text: string; t
     ...(a.threadTs ? { thread_ts: a.threadTs } : {}),
   };
 }
+
+/**
+ * A real account's token for this persona, if the user set one (SLACK_USER_TOKEN_DANA and so on).
+ * Posts made with it come from the person's own account, not from the bot.
+ */
+export function userTokenFor(persona: string, env: Record<string, string | undefined>): string | null {
+  const key = KESTREL.personas.find((x) => x.key === persona.toLowerCase() || x.name.toLowerCase() === persona.toLowerCase())?.key;
+  const token = key ? env[`SLACK_USER_TOKEN_${key.toUpperCase()}`]?.trim() : undefined;
+  return token?.startsWith("xoxp-") ? token : null;
+}

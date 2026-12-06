@@ -2,6 +2,7 @@
 # Each person makes their own app. Two processes on one app in Socket Mode would each get only part of the events.
 #
 # Phase 1 added channels:manage, channels:join and chat:write.customize for the seed scripts.
+# The user scope chat:write lets demo-say post as a real account, using that person's own token.
 # Phase 2 added the message shortcut (needs the commands scope). Reinstall the app after any scope or
 # shortcut change, then copy the bot token again if Slack shows a new one.
 display_information:
@@ -36,6 +37,8 @@ oauth_config:
       - im:history
       - users:read
       - reactions:write
+    user:
+      - chat:write
 settings:
   event_subscriptions:
     bot_events:
