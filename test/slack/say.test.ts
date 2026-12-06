@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { SCENARIOS, sayParams, userTokenFor } from "../../src/demo/say.ts";
+import { isSyntheticChannelName, SCENARIOS, sayParams, userTokenFor } from "../../src/demo/say.ts";
 
 describe("demo-say", () => {
   it("names posts the way seed-demo does", () => {
@@ -22,5 +22,11 @@ describe("demo-say", () => {
     assert.equal(userTokenFor("dana", { SLACK_USER_TOKEN_DANA: "xoxb-bot" }), null);
     assert.equal(userTokenFor("dana", {}), null);
     assert.equal(userTokenFor("mallory", { SLACK_USER_TOKEN_MALLORY: "xoxp-1" }), null);
+  });
+
+  it("posts only into channels named synthetic", () => {
+    assert.equal(isSyntheticChannelName("kestrel-lend-synthetic"), true);
+    assert.equal(isSyntheticChannelName("general"), false);
+    assert.equal(isSyntheticChannelName(undefined), false);
   });
 });

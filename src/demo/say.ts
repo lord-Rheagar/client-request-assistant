@@ -80,3 +80,6 @@ export function userTokenFor(persona: string, env: Record<string, string | undef
   const token = key ? env[`SLACK_USER_TOKEN_${key.toUpperCase()}`]?.trim() : undefined;
   return token?.startsWith("xoxp-") ? token : null;
 }
+
+/** demo-say posts only into a channel whose name says it is synthetic, whichever token it uses. */
+export const isSyntheticChannelName = (name: string | undefined): boolean => Boolean(name && name.toLowerCase().includes("synthetic"));

@@ -12,7 +12,7 @@
  */
 import { loadConfig } from "../src/config/config.ts";
 import { checkEnv, loadDotEnv } from "../src/config/env.ts";
-import { SCENARIOS, sayParams, userTokenFor } from "../src/demo/say.ts";
+import { isSyntheticChannelName, SCENARIOS, sayParams, userTokenFor } from "../src/demo/say.ts";
 
 const args = process.argv.slice(2);
 if (args.includes("--list") || args.length === 0) {
@@ -32,6 +32,17 @@ const { config } = loadConfig(env.CONFIG_PATH ?? "config.yaml");
 const channel = config?.engagements[0]?.slack_channel_id;
 if (!channel || !env.SLACK_BOT_TOKEN) {
   console.error("Needs SLACK_BOT_TOKEN in .env and a loadable config.yaml (npm run check-setup).");
+  process.exit(1);
+}
+
+// Guard: never post, from a bot or a real account, into a channel that is not marked synthetic.
+const info = (await (
+  await fetch(`https://slack.com/api/conversations.info?channel=${channel}`, { headers: { Authorization: `Bearer ${env.SLACK_BOT_TOKEN}` } })
+).json()) as { ok: boolean; error?: string; channel?: { name?: string } };
+if (!info.ok || !isSyntheticChannelName(info.channel?.name)) {
+  console.error(
+    `Refusing to post: channel ${channel} ${info.ok ? `is named "${info.channel?.name}", not a synthetic channel` : `could not be checked (${info.error})`}.`,
+  );
   process.exit(1);
 }
 
