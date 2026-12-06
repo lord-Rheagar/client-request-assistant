@@ -11,14 +11,14 @@ project manager's approval.
 
 ## Status
 
-Built in phases. Phases 0 to 2 exist so far.
+Built in phases. Phases 0 to 3 exist so far.
 
 | Phase | Work | State |
 | --- | --- | --- |
 | 0 | Repository, config loader, `check-setup` | Done |
 | 1 | Synthetic workspaces, seed and reset scripts | Done; run on live workspaces |
-| 2 | Slack skeleton: events, dedupe, test card | Built; tested offline only, not yet run against live Slack |
-| 3 | Read tools, `propose_actions`, policy rules | Not started |
+| 2 | Slack skeleton: events, dedupe, test card | Done; run on live Slack |
+| 3 | Read tools, `propose_actions`, policy rules | Done; policy tested offline, no model yet. Read tools not yet run against live services |
 | 4 | Agent loop on OpenRouter | Not started |
 | 5 | Approval card and executor | Not started |
 | 6 | Reminders, App Home, heartbeat | Not started |
@@ -73,9 +73,21 @@ Other commands: `npm test` (no network, no keys needed) and `npm run typecheck`.
 
 ## Rules the code enforces
 
-Phase 0 enforces one: messages to the client can never be listed under `automation` in the config.
-The full set (read-only model, cited sources, no guessed owners, incident bypass, and others) arrives in
-phase 3 with unit tests.
+Whatever the model proposes, `src/agent/policy.ts` decides what happens to it: runs automatically, waits
+for the PM's approval, waits for the PM to pick a task, or is rejected with the rule that rejected it. Each
+rule has unit tests in `test/agent/policy.test.ts` that run without a model.
+
+| # | Rule | How |
+| --- | --- | --- |
+| 1 | Read-only model | The model's tools (`src/agent/tools.ts`) only read, through reader interfaces with no write methods. |
+| 2 | Every claim cites a source | Each tool records what it returned in a ledger. A fact or action that cites anything the agent did not read, or an issue outside the engagement, is rejected. |
+| 3 | Client-visible text needs approval | `ask_client` and `reply_to_client` always wait for Approve, even if listed under `automation`. |
+| 4 | No guessed owners | `assign_owner` needs a roster member named in a cited source, or the PM's choice. |
+| 5 | Scope and dates stay with people | Description, version and due-date changes always need approval and are marked "needs lead confirmation" per the config. |
+| 6 | Ambiguous match means ask | With two or more candidate tasks, nothing touches an issue until the PM picks one. |
+| 7 | Possible incidents bypass the workflow | Only the incident responder is alerted. Live-incident wording in the message triggers this even if the model says otherwise. |
+| 8 | Untrusted input | Message, issue and page text reach the model wrapped as quoted data it cannot break out of; rules 1-7 hold whatever the model is persuaded to propose. |
+| 9 | Automation is explicit | Only actions under `automation` run without approval, and `link_reply_to_task` only for an issue the client's message names. |
 
 ## Licence
 
