@@ -2,10 +2,10 @@
 # Each person makes their own app. Two processes on one app in Socket Mode would each get only part of the events.
 #
 # Added in phase 1 so you set the app up once: the seed scripts need channels:manage, channels:join and
-# chat:write.customize. Phase 2 may trim or extend this file; reinstall the app after any scope change.
+# chat:write.customize. Phase 2 will add the message shortcut (needs the commands scope) and may extend this file; reinstall the app after any scope change.
 display_information:
-  name: Client Request Assistant (prototype)
-  description: Prototype. Watches an approved client channel and proposes next actions to the PM. Synthetic data only.
+  name: Client Request Assistant
+  description: Prototype. Watches an approved client channel and proposes next actions to the PM. Tested on synthetic data only.
 features:
   bot_user:
     display_name: Client Request Assistant
@@ -14,11 +14,6 @@ features:
     home_tab_enabled: true
     messages_tab_enabled: true
     messages_tab_read_only_enabled: false
-  shortcuts:
-    - name: Send to Client Request Assistant
-      type: message
-      callback_id: send_to_assistant
-      description: Ask the assistant to handle this message
 oauth_config:
   scopes:
     bot:
