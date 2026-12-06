@@ -24,31 +24,31 @@ export const CLIENT_VISIBLE_ACTIONS = ["ask_client", "reply_to_client"] as const
 
 const nullableId = z.string().min(1).nullable().default(null);
 
-const RosterEntry = z.object({
+const RosterEntry = z.strictObject({
   name: z.string().min(1),
   role: z.enum(ROLES),
   slack: nullableId,
   linear: nullableId,
 });
 
-const Engagement = z.object({
+const Engagement = z.strictObject({
   name: z.string().min(1),
   slack_channel_id: z.string().min(1),
   pm_slack_user_id: z.string().min(1),
-  linear: z.object({
+  linear: z.strictObject({
     team_key: z.string().min(1),
     project_id: z.string().min(1).optional(),
-    states: z.object({
+    states: z.strictObject({
       pending_verification: z.string().min(1),
       needs_lead: z.string().min(1),
     }),
   }),
-  notion: z.object({ page_ids: z.array(z.string().min(1)).min(1) }),
+  notion: z.strictObject({ page_ids: z.array(z.string().min(1)).min(1) }),
   roster: z.array(RosterEntry).min(1),
   lead_confirmation_required: z.array(z.enum(LEAD_TOPICS)).default([]),
 });
 
-const ConfigSchema = z.object({
+const ConfigSchema = z.strictObject({
   engagements: z.array(Engagement).min(1),
   automation: z.array(z.enum(ACTIONS)).default([]),
   follow_up_reminder_hour: z.number().int().min(0).max(23).default(9),
@@ -110,6 +110,19 @@ export function crossCheck(config: Config): Finding[] {
     }
 
     const seen = new Set<string>();
+    const clash = e.roster.find((p) => p.slack === e.pm_slack_user_id && p.role === "client");
+    if (clash) {
+      out.push(bad(at("pm_slack_user_id"), `The PM's Slack ID is the same as client ${clash.name}, so client-visible approvals could be approved by the client.`, "Use the PM's own Slack ID."));
+    }
+    if (e.lead_confirmation_required.length === 0) {
+      out.push({
+        area: AREA,
+        item: at("lead_confirmation_required"),
+        status: "warning",
+        message: "Empty: scope, delivery-date and version changes will not be marked \"needs lead confirmation\".",
+        fix: "List the topics that need a lead, for example [scope, delivery_date, version].",
+      });
+    }
     for (const [j, p] of e.roster.entries()) {
       if (p.slack) {
         push(checkId(at(`roster[${j}].slack`), p.slack, USER_ID, `Slack user ID for ${p.name}`));

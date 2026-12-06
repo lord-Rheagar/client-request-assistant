@@ -106,3 +106,17 @@ test("report: failures carry their fix and set the summary", () => {
   assert.match(text, /-> Add OPENROUTER_API_KEY=/);
   assert.match(text, /6 problem\(s\) to fix/);
 });
+
+test("a misspelled key is rejected, not silently dropped", () => {
+  assert.ok(problems(GOOD.replace("automation:", "automaton:")).length > 0);
+});
+
+test("the PM cannot share a Slack ID with the client", () => {
+  const f = problems(GOOD.replace("U0SYNTHPM1", "U0SYNTHCL1"));
+  assert.ok(f.some((x) => x.item === "engagements[0].pm_slack_user_id" && /client/.test(x.message)));
+});
+
+test("an empty lead_confirmation_required warns", () => {
+  const w = parseConfig(GOOD).findings.find((x) => x.item.endsWith("lead_confirmation_required"));
+  assert.equal(w?.status, "warning");
+});
