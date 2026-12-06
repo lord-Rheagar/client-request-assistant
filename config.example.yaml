@@ -1,0 +1,23 @@
+# Copy to config.yaml and replace every placeholder. Synthetic engagement only.
+engagements:
+  - name: Kestrel Lend v2 review (synthetic)
+    slack_channel_id: C0123456789        # channel ID, not the name
+    pm_slack_user_id: U0123456789        # the person who receives the private cards
+    linear:
+      team_key: KES
+      project_id: "..."                  # optional; remove the line to cover the whole team
+      states:
+        pending_verification: "Pending verification"
+        needs_lead: "Needs lead decision"
+    notion:
+      page_ids: ["..."]                  # only these pages and their children are readable
+    roster:
+      - { name: Dana, role: client, slack: U0AAA, linear: null }
+      - { name: Tomas, role: engineer, slack: U0BBB, linear: "..." }
+      - { name: Ruth, role: lead, slack: U0CCC, linear: "..." }
+      - { name: Sam, role: incident_responder, slack: U0DDD, linear: null }
+    lead_confirmation_required: [scope, delivery_date, version]
+
+# Actions that run without approval. Messages to the client can never be listed here.
+automation: [link_reply_to_task]
+follow_up_reminder_hour: 9               # 0-23, local time

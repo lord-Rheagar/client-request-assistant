@@ -1,0 +1,7 @@
+.env
+config.yaml
+*.db
+*.db-journal
+data/
+node_modules/
+dist/
