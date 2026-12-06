@@ -375,7 +375,7 @@ describe("createCard", () => {
 
 describe("demo persona posts", () => {
   const persona = (over: Partial<MessageEventPayload> = {}) =>
-    msg({ bot_id: "B0APP", user: BOT, username: "Dana (client, synthetic)", subtype: "bot_message", ...over });
+    msg({ bot_id: "B0OWNBOT1", user: BOT, username: "Dana (client, synthetic)", subtype: "bot_message", ...over });
 
   it("are ignored unless demo mode is on", async () => {
     const { deps, slack } = setup();
@@ -386,6 +386,7 @@ describe("demo persona posts", () => {
   it("make a card named after the persona when demo mode is on", async () => {
     const { deps, slack } = setup();
     deps.acceptSyntheticPersonas = true;
+    deps.ownBotId = "B0OWNBOT1";
     await receive(deps, "Ev1", persona());
     assert.equal(slack.posted.length, 1);
     assert.match(JSON.stringify(slack.posted[0]!.blocks), /\*Dana \(client, synthetic\)\*/);
@@ -394,8 +395,32 @@ describe("demo persona posts", () => {
   it("do not let any other bot name pass as a persona", async () => {
     const { deps, slack } = setup();
     deps.acceptSyntheticPersonas = true;
+    deps.ownBotId = "B0OWNBOT1";
     await receive(deps, "Ev1", persona({ username: "Deploy Bot" }));
     await receive(deps, "Ev2", persona({ username: "Dana <!channel> (client, synthetic)" }));
+    assert.equal(slack.posted.length, 0);
+  });
+
+  it("do not count a made-up persona name", async () => {
+    const { deps, slack } = setup();
+    deps.acceptSyntheticPersonas = true;
+    deps.ownBotId = "B0OWNBOT1";
+    await receive(deps, "Ev1", persona({ username: "Mallory (client, synthetic)" }));
+    assert.equal(slack.posted.length, 0);
+  });
+
+  it("do not count when the post comes from a different bot, even with a perfect persona name", async () => {
+    const { deps, slack } = setup();
+    deps.acceptSyntheticPersonas = true;
+    deps.ownBotId = "B0OWNBOT1";
+    await receive(deps, "Ev1", persona({ bot_id: "B0OTHERBOT" }));
+    assert.equal(slack.posted.length, 0);
+  });
+
+  it("do not count when the app's own bot id is unknown", async () => {
+    const { deps, slack } = setup();
+    deps.acceptSyntheticPersonas = true;
+    await receive(deps, "Ev1", persona());
     assert.equal(slack.posted.length, 0);
   });
 });

@@ -39,6 +39,12 @@ export const SCENARIOS: Record<string, { as: string; text: string; note: string 
   },
 };
 
+/** The one place persona display names are built, so posting and recognising them cannot drift apart. */
+export const personaUsername = (p: { name: string; role: string }): string => `${p.name} (${p.role.replace("_", " ")}, synthetic)`;
+
+/** Exactly the names demo-say and seed-demo post under. Nothing else counts as a persona. */
+export const PERSONA_USERNAMES: ReadonlySet<string> = new Set(KESTREL.personas.map(personaUsername));
+
 export interface SayParams {
   channel: string;
   text: string;
@@ -57,7 +63,7 @@ export function sayParams(a: { channel: string; persona: string; text: string; t
   return {
     channel: a.channel,
     text: a.text,
-    username: `${p.name} (${p.role.replace("_", " ")}, synthetic)`,
+    username: personaUsername(p),
     icon_emoji: p.icon,
     unfurl_links: "false",
     unfurl_media: "false",

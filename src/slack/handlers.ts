@@ -1,5 +1,6 @@
 import type { Config, EngagementConfig } from "../config/config.ts";
 import type { Card, Store } from "../store/store.ts";
+import { PERSONA_USERNAMES } from "../demo/say.ts";
 import { editModal, renderCard, SKELETON_DRAFT, type SlackBlock } from "./cards.ts";
 
 /** The Slack calls the skeleton needs. Tests pass a fake; app.ts passes the real client. */
@@ -22,6 +23,8 @@ export interface Deps {
    * as people, so a scripted client message can show the assistant at work. Off by default.
    */
   acceptSyntheticPersonas?: boolean;
+  /** This app's own bot_id (from auth.test). Persona posts count only when they come from it. */
+  ownBotId?: string;
   log: (msg: string, fields?: Record<string, unknown>) => void;
 }
 
@@ -40,9 +43,9 @@ export interface MessageEventPayload {
   text?: string;
 }
 
-const PERSONA_NAME = /^[^<>&\n]{1,60} \([a-z ]+, synthetic\)$/;
-export const isSyntheticPersona = (e: MessageEventPayload): boolean =>
-  Boolean(e.bot_id && e.username && PERSONA_NAME.test(e.username));
+/** A persona post is one made by this app's own bot under one of the exact fixture persona names. */
+export const isSyntheticPersona = (e: MessageEventPayload, ownBotId: string | undefined): boolean =>
+  Boolean(ownBotId && e.bot_id === ownBotId && e.username && PERSONA_USERNAMES.has(e.username));
 
 export const engagementFor = (config: Config, channel: string): EngagementConfig | undefined =>
   config.engagements.find((e) => e.slack_channel_id === channel);
@@ -76,7 +79,7 @@ export async function processEvent(deps: Deps, eventId: string): Promise<void> {
       channel: event.channel,
       messageTs: event.ts,
       threadTs: event.thread_ts ?? null,
-      author: (isSyntheticPersona(event) ? event.username : event.user) ?? null,
+      author: (isSyntheticPersona(event, deps.ownBotId) ? event.username : event.user) ?? null,
       text: event.text!,
     });
     deps.store.finishEvent(eventId, "done", card ? `card ${card.id}` : "card already existed");
@@ -89,7 +92,7 @@ export async function processEvent(deps: Deps, eventId: string): Promise<void> {
 
 function skipReason(deps: Deps, e: MessageEventPayload): string | null {
   if (!engagementFor(deps.config, e.channel)) return "channel is not in the config";
-  const persona = deps.acceptSyntheticPersonas === true && isSyntheticPersona(e);
+  const persona = deps.acceptSyntheticPersonas === true && isSyntheticPersona(e, deps.ownBotId);
   if (!persona && (e.bot_id || e.user === deps.botUserId)) return "message from a bot";
   if (!persona && !ACCEPTED_SUBTYPES.has(e.subtype)) return `subtype ${e.subtype}`;
   if (persona && e.subtype && e.subtype !== "bot_message" && !ACCEPTED_SUBTYPES.has(e.subtype)) return `subtype ${e.subtype}`;

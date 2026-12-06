@@ -84,6 +84,7 @@ export async function startSlackApp(opts: {
     config: opts.config,
     botUserId: auth.user_id,
     acceptSyntheticPersonas: opts.acceptSyntheticPersonas,
+    ownBotId: auth.bot_id,
     log: opts.log,
   };
   const queue = new KeyedQueue((key, err) => opts.log("queue job crashed", { key, error: String(err) }));
