@@ -23,10 +23,17 @@ export class FakeSlack implements SlackPort {
     const top = this.msgs.filter((m) => !m.threadTs);
     return top.flatMap((m) => [m, ...this.msgs.filter((r) => r.threadTs === m.ts)]);
   }
-  async post(_c: string, m: { text: string; author: string; threadTs?: string }) {
+  async post(_c: string, m: { text: string; author: string; icon?: string; threadTs?: string; waitMs?: number }) {
     const ts = `1700000000.${String(++this.n).padStart(6, "0")}`;
-    this.msgs.push({ ts, threadTs: m.threadTs ?? null, author: m.author, isBot: true, text: m.text });
+    this.msgs.push({ ts, threadTs: m.threadTs ?? null, author: m.author, isBot: true, text: m.text, reactions: [] });
     return ts;
+  }
+  async update(_c: string, ts: string, text: string) {
+    this.msgs.find((x) => x.ts === ts)!.text = text;
+  }
+  async react(_c: string, ts: string, name: string) {
+    const m = this.msgs.find((x) => x.ts === ts)!;
+    if (!m.reactions.includes(name)) m.reactions.push(name);
   }
   async remove(_c: string, ts: string) {
     const m = this.msgs.find((x) => x.ts === ts);
@@ -35,7 +42,7 @@ export class FakeSlack implements SlackPort {
   }
   /** Test helper: something a person typed in the channel. */
   humanSays(text: string, threadTs: string | null = null) {
-    this.msgs.push({ ts: `1700000001.${String(++this.n).padStart(6, "0")}`, threadTs, author: "U0HUMAN001", isBot: false, text });
+    this.msgs.push({ ts: `1700000001.${String(++this.n).padStart(6, "0")}`, threadTs, author: "U0HUMAN001", isBot: false, text, reactions: [] });
   }
 }
 

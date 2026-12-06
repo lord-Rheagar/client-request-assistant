@@ -7,6 +7,8 @@ export interface Persona {
   name: string;
   role: Role;
   title: string;
+  /** Slack emoji shortcode shown as the persona's avatar, for example ":briefcase:". */
+  icon: string;
 }
 
 /** Logical states. Default ones resolve by Linear state type; the last two are created by the seed. */
@@ -44,6 +46,12 @@ export interface SlackFixture {
   text: string;
   /** Key of the message this replies to. */
   thread?: string;
+  /** Emoji names the bot adds to the message, for example "white_check_mark" or "+1". Use names Slack does not rename. */
+  reactions?: string[];
+  /** The text first posted; the message is then edited to `text`, so it shows "(edited)". */
+  editedFrom?: string;
+  /** How long a real person would take before the next message. Default "normal". */
+  pace?: "quick" | "normal" | "slow";
 }
 
 export interface Fixture {
@@ -75,6 +83,8 @@ export interface SlackMessage {
   /** True when this app posted it, so the seed may delete it. */
   isBot: boolean;
   text: string;
+  /** Emoji names on the message, without colons. */
+  reactions: string[];
 }
 
 export interface SlackPort {
@@ -84,7 +94,9 @@ export interface SlackPort {
   invite(channelId: string, userId: string): Promise<void>;
   /** All messages, top-level in time order, each followed by its replies. System messages are left out. */
   messages(channelId: string): Promise<SlackMessage[]>;
-  post(channelId: string, m: { text: string; author: string; threadTs?: string }): Promise<string>;
+  post(channelId: string, m: { text: string; author: string; icon?: string; threadTs?: string; waitMs?: number }): Promise<string>;
+  update(channelId: string, ts: string, text: string): Promise<void>;
+  react(channelId: string, ts: string, name: string): Promise<void>;
   remove(channelId: string, ts: string): Promise<void>;
 }
 

@@ -35,10 +35,10 @@ export const KESTREL: Fixture = {
   notionPageTitleMarker: "synthetic",
 
   personas: [
-    { key: "dana", name: "Dana", role: "client", title: "protocol lead at Kestrel Lend" },
-    { key: "tomas", name: "Tomas", role: "engineer", title: "security engineer" },
-    { key: "ruth", name: "Ruth", role: "lead", title: "engagement lead" },
-    { key: "sam", name: "Sam", role: "incident_responder", title: "on-call incident responder" },
+    { key: "dana", name: "Dana", role: "client", title: "protocol lead at Kestrel Lend", icon: ":female-office-worker:" },
+    { key: "tomas", name: "Tomas", role: "engineer", title: "security engineer", icon: ":male-technologist:" },
+    { key: "ruth", name: "Ruth", role: "lead", title: "engagement lead", icon: ":briefcase:" },
+    { key: "sam", name: "Sam", role: "incident_responder", title: "on-call incident responder", icon: ":rotating_light:" },
   ],
 
   issues: [
@@ -164,38 +164,185 @@ export const KESTREL: Fixture = {
     },
   ],
 
+  /**
+   * A synthetic week of channel chatter, Monday 2027-01-04 to Friday 2027-01-08. Most of it needs no action.
+   * Rules the tests enforce: no URLs, angle brackets or ampersands (Slack rewrites them, which would break
+   * verify-demo), no Unicode emoji (use :shortcodes:), nothing that says repository access was granted
+   * (scenario 2 depends on that), and every reply comes after its parent.
+   */
   slackMessages: [
     {
       key: "notice",
       as: "notice",
       text: "Synthetic data: this channel is for testing the Client Request Assistant prototype. Every person here is fictional and every message is scripted.",
     },
+
+    // Monday: introductions and kickoff
     {
       key: "hello",
       as: "dana",
       text: "Hi everyone, looking forward to the review. Our v2 contracts are tagged v2.0-rc1 in the repo.",
+      reactions: ["wave"],
+      pace: "slow",
     },
     {
       key: "welcome",
       as: "ruth",
       text: "Welcome, Dana. We will walk through first findings on Friday 15 January. Scope and dates are on the shared scope page.",
+      reactions: ["+1"],
     },
+    {
+      key: "intro-tomas",
+      as: "tomas",
+      text: "Hey Dana, Tomas here. I'm the engineer on this one, so most technical questions will land with me.",
+      pace: "quick",
+    },
+    {
+      key: "intro-sam",
+      as: "sam",
+      text: "Sam here, I'm the on-call incident responder this month. If anything on your side looks like it is on fire, tell me first and we will sort out the rest after.",
+      reactions: ["pray"],
+    },
+    {
+      key: "dana-tz",
+      as: "dana",
+      text: "Great, thanks all. FYI I'm on Lisbon time, so I usually go quiet around 5pm.",
+      pace: "quick",
+    },
+    {
+      key: "kickoff-recap",
+      as: "ruth",
+      text: "Thanks for the kickoff call today everyone. Recap: version A only, tag v2.0-rc1, three contracts in scope. Shout if I got anything wrong.",
+      reactions: ["white_check_mark"],
+    },
+    { key: "kickoff-ack", as: "dana", text: "That matches my notes :+1:", pace: "quick" },
+
+    // Tuesday: a compiler question that gets answered, and repo access still pending
     {
       key: "solc-question",
       as: "dana",
       text: "Quick question: which Solidity compiler version should we use to reproduce your builds?",
+      pace: "slow",
     },
     {
       key: "solc-answer",
       as: "tomas",
       text: "Use 0.8.24 with the optimizer at 200 runs, same as foundry.toml in the repo.",
       thread: "solc-question",
+      pace: "quick",
     },
-    { key: "solc-thanks", as: "dana", text: "Thanks, that works.", thread: "solc-question" },
+    { key: "solc-thanks", as: "dana", text: "Thanks, that works.", thread: "solc-question", pace: "quick" },
+    {
+      key: "repo-pending",
+      as: "dana",
+      text: "Heads up: our IT team is still adding your GitHub handles to the repo. I'll tell you here the moment it is done.",
+      pace: "slow",
+    },
+    {
+      key: "repo-pending-ack",
+      as: "tomas",
+      text: "No rush, I'll check as soon as you say it's done.",
+      thread: "repo-pending",
+      pace: "quick",
+    },
+    { key: "lunch", as: "ruth", text: "Brain melting. Taking 30 min for lunch, back after." },
+
+    // Wednesday: version B foreshadowed, oracle questions, a typo fixed by an edit
+    {
+      key: "branch-b",
+      as: "dana",
+      text: "Morning all! FYI the dev team is still working on the liquidation rework in a separate branch, nothing to review there yet.",
+      pace: "slow",
+    },
+    {
+      key: "branch-b-ack",
+      as: "tomas",
+      text: "Noted, we stay on rc1 for now.",
+      thread: "branch-b",
+      reactions: ["+1"],
+      pace: "quick",
+    },
+    {
+      key: "oracle-q",
+      as: "dana",
+      text: "Quick one: are you looking at what happens when an oracle feed goes quiet?",
+    },
+    {
+      key: "oracle-a",
+      as: "ruth",
+      text: "Yes, that is part of the oracle work. There are two oracle reviews: Tomas has the price feed assumptions and I'm taking staleness and heartbeats.",
+      thread: "oracle-q",
+      pace: "quick",
+    },
+    { key: "oracle-thanks", as: "dana", text: "Perfect, thanks.", thread: "oracle-q", pace: "quick" },
+    {
+      key: "diagram",
+      as: "dana",
+      text: "The architecture diagram is almost done, I'll share it early next week.",
+      editedFrom: "The architecture diagram is almost done, I'll share it erly next week.",
+    },
+    {
+      key: "sam-offline",
+      as: "sam",
+      text: "FYI I'm offline 2 to 3pm today. Ruth is my backup if something comes up.",
+      reactions: ["+1"],
+    },
+
+    // Thursday: a code snippet, and a call moved by an hour
+    {
+      key: "build-q",
+      as: "dana",
+      text: "Does this look right for reproducing your build?\n```\nforge build --use 0.8.24 --optimizer-runs 200\n```",
+      pace: "slow",
+    },
+    {
+      key: "build-a",
+      as: "tomas",
+      text: "Yep, that's the one. Only add --via-ir if you want to match our fuzz setup, otherwise leave it off.",
+      thread: "build-q",
+      pace: "quick",
+    },
+    {
+      key: "call-move",
+      as: "dana",
+      text: "Can we move tomorrow's call from 10 to 11? I have a clash on my side.",
+    },
+    { key: "call-move-ruth", as: "ruth", text: "11 works for me. Tomas?", thread: "call-move", pace: "quick" },
+    {
+      key: "call-move-tomas",
+      as: "tomas",
+      text: "Fine by me.",
+      thread: "call-move",
+      reactions: ["white_check_mark"],
+      pace: "quick",
+    },
+
+    // Friday: the meeting notes, commitments, and the weekend
+    {
+      key: "notes-posted",
+      as: "ruth",
+      text: "Notes from today's call are on the wiki, commitments at the bottom. Shout if I missed anything.",
+      reactions: ["white_check_mark"],
+      pace: "slow",
+    },
+    {
+      key: "diagram-date",
+      as: "dana",
+      text: "Got it. I'll send the architecture diagram on Tuesday.",
+      pace: "quick",
+    },
+    {
+      key: "fuzz",
+      as: "tomas",
+      text: "The fuzzing campaign on Liquidator is running over the weekend. Results at the walkthrough on the 15th.",
+      reactions: ["eyes"],
+    },
     {
       key: "testnet-note",
       as: "dana",
       text: "We will send the testnet deployment details early next week.",
     },
+    { key: "weekend", as: "ruth", text: "Have a good weekend all.", reactions: ["wave"] },
+    { key: "weekend-dana", as: "dana", text: "You too! :wave:", thread: "weekend", pace: "quick" },
   ],
 };

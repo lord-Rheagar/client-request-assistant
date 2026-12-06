@@ -138,13 +138,19 @@ export async function prepare(ports: Ports, fx: Fixture, inputs: DemoInputs, log
 
 // ------------------------------------------------------------------- Slack
 
+/** Extra wait after a message, so the channel fills at a human pace. */
+const PACE_MS = { quick: 0, normal: 1500, slow: 4000 } as const;
+
 async function postFixtureMessages(ports: Ports, fx: Fixture, r: Resolved): Promise<void> {
   const tsByKey = new Map<string, string>();
   for (const m of fx.slackMessages) {
     const threadTs = m.thread ? tsByKey.get(m.thread) : undefined;
     if (m.thread && !threadTs) throw new Error(`Slack fixture "${m.key}" replies to "${m.thread}", which is not posted before it.`);
-    const ts = await ports.slack.post(r.slackChannelId, { text: m.text, author: authorName(fx, m.as), threadTs });
+    const icon = m.as === "notice" ? ":information_source:" : persona(fx, m.as).icon;
+    const ts = await ports.slack.post(r.slackChannelId, { text: m.editedFrom ?? m.text, author: authorName(fx, m.as), icon, threadTs, waitMs: PACE_MS[m.pace ?? "normal"] });
     tsByKey.set(m.key, ts);
+    if (m.editedFrom) await ports.slack.update(r.slackChannelId, ts, m.text);
+    for (const name of m.reactions ?? []) await ports.slack.react(r.slackChannelId, ts, name);
   }
 }
 
@@ -296,13 +302,15 @@ export async function reset(ports: Ports, fx: Fixture, r: Resolved, log: Log): P
 // ---------------------------------------------------------------- snapshot
 
 /** One line per fact, so a diff reads as plain sentences. Slack lines carry their position. */
+const reactionSuffix = (names: string[]) => (names.length > 0 ? ` [reactions: ${[...names].sort().join(", ")}]` : "");
+
 function slackLines(fx: Fixture, msgs: SlackMessage[], side: "want" | "got"): string[] {
   const lines: string[] = [];
   if (side === "want") {
     const index = new Map<string, number>(fx.slackMessages.map((m: SlackFixture, i) => [m.key, i]));
     fx.slackMessages.forEach((m, i) => {
       const reply = m.thread ? ` (reply to ${index.get(m.thread)})` : "";
-      lines.push(`slack ${i}${reply}: ${authorName(fx, m.as)}: ${m.text}`);
+      lines.push(`slack ${i}${reply}: ${authorName(fx, m.as)}: ${m.text}${reactionSuffix(m.reactions ?? [])}`);
     });
     return lines;
   }
@@ -310,7 +318,7 @@ function slackLines(fx: Fixture, msgs: SlackMessage[], side: "want" | "got"): st
   mine.forEach((m, i) => {
     const parent = m.threadTs ? mine.findIndex((x) => x.ts === m.threadTs) : -1;
     const reply = m.threadTs ? ` (reply to ${parent})` : "";
-    lines.push(`slack ${i}${reply}: ${m.author}: ${m.text}`);
+    lines.push(`slack ${i}${reply}: ${m.author}: ${m.text}${reactionSuffix(m.reactions)}`);
   });
   for (const m of msgs.filter((x) => !x.isBot)) lines.push(`slack unremovable: ${m.author}: ${m.text}`);
   return lines;

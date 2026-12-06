@@ -63,6 +63,18 @@ project and page IDs filled in. Copy it to `config.yaml`.
 Slack message timestamps are the time of seeding. The dates inside the fixture (January 2027) are fixed
 and fictional.
 
+## How the channel is made to feel real
+
+The Slack backlog is a synthetic week (Monday 4 to Friday 8 January 2027): 32 messages, 8 threads, a code
+block, reactions, one message edited after posting, and plenty of small talk the agent should ignore.
+Each persona has its own avatar. Messages are posted with short human-length gaps, so seeding takes about
+two minutes; set `SEED_PACE=fast` in `.env` to skip the extra gaps. Slack stamps every message with the
+seeding time, because messages cannot be backdated.
+
+When you edit `fixtures/kestrel-lend.ts`, keep message text free of links, angle brackets, ampersands and
+Unicode emoji (use `:shortcodes:`): Slack rewrites those, and `verify-demo` would then report differences.
+A test enforces this.
+
 ## The synthetic engagement
 
 Kestrel Lend is a made-up lending protocol. The review covers version A (tag `v2.0-rc1`), with a findings

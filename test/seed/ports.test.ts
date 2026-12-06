@@ -211,3 +211,32 @@ test("Notion: a page that is not shared says how to share it", async () => {
   const s = stub(() => new Response(JSON.stringify({ message: "Could not find page" }), { status: 404 }));
   await assert.rejects(notionPort(s.http, "ntn_t").pageTitle("0123456789abcdef0123456789abcdef"), /Connections/);
 });
+
+test("Slack: posts with an avatar, waits the message's own pace unless fast, edits and reacts", async () => {
+  const run = async (fast: boolean) => {
+    const s = stub(() => ({ ok: true, ts: "1.1" }));
+    const slack = slackPort(s.http, "xoxb-t", 1100, fast);
+    await slack.post("C1", { text: "hi", author: "Dana (client, synthetic)", icon: ":briefcase:", waitMs: 4000 });
+    await slack.update("C1", "1.1", "hi there");
+    await slack.react("C1", "1.1", "+1");
+    return s;
+  };
+  const normal = await run(false);
+  assert.equal(normal.calls[0]!.form.get("icon_emoji"), ":briefcase:");
+  assert.deepEqual(normal.calls.map(method), ["chat.postMessage", "chat.update", "reactions.add"]);
+  assert.equal(normal.calls[1]!.form.get("text"), "hi there");
+  assert.equal(normal.calls[2]!.form.get("name"), "+1");
+  assert.deepEqual(normal.sleeps, [1100, 4000, 1100]);
+  assert.deepEqual((await run(true)).sleeps, [1100, 1100], "fast mode skips the human-pace wait");
+});
+
+test("Slack: reads the reactions on a message, and an already-added reaction is not an error", async () => {
+  const s = stub((c) =>
+    method(c) === "reactions.add"
+      ? { ok: false, error: "already_reacted" }
+      : { ok: true, messages: [{ ts: "1", text: "x", bot_id: "B1", username: "u", subtype: "bot_message", reactions: [{ name: "+1", count: 1 }, { name: "eyes", count: 1 }] }] },
+  );
+  const slack = slackPort(s.http, "xoxb-t", 0);
+  assert.deepEqual((await slack.messages("C1"))[0]!.reactions, ["+1", "eyes"]);
+  await slack.react("C1", "1", "+1");
+});

@@ -53,8 +53,8 @@ export function readSeedEnv(source: NodeJS.ProcessEnv): { env: SeedEnv } | { pro
   };
 }
 
-export function realPorts(env: SeedEnv, http: Http = realHttp): Ports {
-  return { slack: slackPort(http, env.SLACK_BOT_TOKEN), linear: linearPort(http, env.LINEAR_API_KEY), notion: notionPort(http, env.NOTION_TOKEN) };
+export function realPorts(env: SeedEnv, http: Http = realHttp, fast = false): Ports {
+  return { slack: slackPort(http, env.SLACK_BOT_TOKEN, undefined, fast), linear: linearPort(http, env.LINEAR_API_KEY), notion: notionPort(http, env.NOTION_TOKEN) };
 }
 
 export const CONFIG_OUT = "data/demo-config.yaml";
@@ -104,5 +104,5 @@ export async function main(mode: Mode): Promise<void> {
     console.log("\nSee docs/synthetic-workspaces.md for the full setup.");
     process.exit(1);
   }
-  process.exit(await runDemo(mode, read.env, realPorts(read.env)));
+  process.exit(await runDemo(mode, read.env, realPorts(read.env, realHttp, process.env.SEED_PACE === "fast")));
 }

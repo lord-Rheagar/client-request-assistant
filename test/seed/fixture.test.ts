@@ -91,3 +91,50 @@ test("the fixture contains no real-looking secrets or addresses", () => {
   const all = JSON.stringify(fx);
   assert.doesNotMatch(all, /xox[bpa]-|lin_api_|sk-or-|secret_|@[a-z0-9-]+\.[a-z]{2,}/i);
 });
+
+// ---- the channel should read like a real week, without breaking the scenarios or verify-demo
+
+const slack = fx.slackMessages;
+const REACTIONS = new Set(["wave", "+1", "pray", "white_check_mark", "eyes", "tada"]);
+
+test("the Slack backlog is a believable week: enough messages, several threads, mostly small talk", () => {
+  assert.ok(slack.length >= 28, `only ${slack.length} messages`);
+  assert.ok(slack.filter((m) => m.thread).length >= 8, "replies exist");
+  assert.ok(new Set(slack.filter((m) => m.thread).map((m) => m.thread)).size >= 5, "at least five threads");
+  assert.ok(slack.some((m) => m.editedFrom), "one message was edited");
+  assert.ok(slack.some((m) => m.text.includes("```")), "one message has a code block");
+  assert.ok(slack.filter((m) => m.reactions?.length).length >= 6, "reactions on several messages");
+  const authors = new Set(slack.map((m) => m.as));
+  for (const p of fx.personas) assert.ok(authors.has(p.key), `${p.name} speaks`);
+});
+
+test("every persona has an avatar and reactions use names Slack does not rename", () => {
+  for (const p of fx.personas) assert.match(p.icon, /^:[a-z0-9_+-]+:$/, p.name);
+  assert.equal(new Set(fx.personas.map((p) => p.icon)).size, fx.personas.length, "avatars differ");
+  for (const m of slack) for (const r of m.reactions ?? []) assert.ok(REACTIONS.has(r), `${m.key}: ${r}`);
+});
+
+test("text survives a round trip through Slack: no links, angle brackets, ampersands or Unicode emoji", () => {
+  for (const m of slack) {
+    for (const t of [m.text, m.editedFrom ?? ""]) {
+      assert.doesNotMatch(t, /https?:\/\/|www\.|[<>&]/, `${m.key} would be rewritten by Slack`);
+      assert.doesNotMatch(t, /\p{Extended_Pictographic}/u, `${m.key}: use :shortcodes:`);
+    }
+    if (m.editedFrom) assert.notEqual(m.editedFrom, m.text);
+  }
+});
+
+test("the backlog does not pre-empt scenario 2: nobody says repository access was granted", () => {
+  for (const m of slack) assert.doesNotMatch(m.text, /granted/i, m.key);
+  assert.ok(slack.some((m) => m.key === "repo-pending"), "access is shown as still pending");
+});
+
+test("the backlog agrees with the other sources on dates and people", () => {
+  const welcome = slack.find((m) => m.key === "welcome")!.text;
+  assert.match(welcome, /Friday 15 January/);
+  const diagram = slack.find((m) => m.key === "diagram-date")!.text;
+  assert.match(diagram, /Tuesday/);
+  const notes = fx.pages.find((p) => p.key === "meeting-0108")!.blocks.map((b) => b.text).join(" ");
+  assert.match(notes, /architecture diagram by 2027-01-12/, "Tuesday 12 January");
+  assert.equal(new Date("2027-01-12T00:00:00Z").getUTCDay(), 2);
+});

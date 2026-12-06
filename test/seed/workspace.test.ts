@@ -193,3 +193,29 @@ test("an existing Linear team key is used instead of the fixture's", async () =>
   assert.equal(r.teamKey, "TIC");
   assert.equal(renderConfig(fx, r).yaml.includes("team_key: TIC"), true);
 });
+
+test("reactions are part of the start state: an extra or missing reaction is caught and reset", async () => {
+  const w = await seeded();
+  const withReaction = w.slack.msgs.find((m) => m.reactions.length > 0)!;
+  withReaction.reactions.push("tada");
+  const d = await verify(w);
+  assert.ok(d.unexpected.some((l) => l.includes("tada")) && d.missing.length > 0);
+  await reset(w.ports, fx, w.r, quiet);
+  assert.deepEqual(await verify(w), { missing: [], unexpected: [] });
+});
+
+test("an edited message ends up with its final text, and posting uses each persona's avatar", async () => {
+  const w = await seeded();
+  const diagram = w.slack.msgs.find((m) => m.text.startsWith("The architecture diagram is almost done"))!;
+  assert.match(diagram.text, /early next week/);
+  assert.doesNotMatch(diagram.text, /erly/);
+
+  const icons: (string | undefined)[] = [];
+  const w2 = fakeWorld();
+  const post = w2.slack.post.bind(w2.slack);
+  w2.slack.post = async (c, m) => (icons.push(m.icon), post(c, m));
+  const r = await prepare(w2.ports, fx, INPUTS, quiet);
+  await seed(w2.ports, fx, r, quiet);
+  assert.ok(icons.every((i) => typeof i === "string" && i.startsWith(":")));
+  assert.equal(new Set(icons).size, fx.personas.length + 1, "four personas plus the notice");
+});

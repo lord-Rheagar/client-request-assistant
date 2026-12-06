@@ -7,7 +7,11 @@ const POST_PAUSE_MS = 1100;
 /** Message subtypes that are the app's own messages. Anything else with a subtype is a system message. */
 const KEEP_SUBTYPES = new Set([undefined, "bot_message", "thread_broadcast"]);
 
-export function slackPort(h: Http, token: string, pauseMs = POST_PAUSE_MS): SlackPort {
+/**
+ * `pauseMs` is the minimum gap after each post (Slack's rate limit). Each message may ask for a longer
+ * `waitMs` so the channel fills at a human pace; `fast` ignores that extra wait.
+ */
+export function slackPort(h: Http, token: string, pauseMs = POST_PAUSE_MS, fast = false): SlackPort {
   async function api(method: string, params: Record<string, string> = {}, allow: string[] = []): Promise<any> {
     const r = await request(h, `https://slack.com/api/${method}`, {
       method: "POST",
@@ -41,6 +45,7 @@ export function slackPort(h: Http, token: string, pauseMs = POST_PAUSE_MS): Slac
     author: m.username ?? m.user ?? "unknown",
     isBot: Boolean(m.bot_id),
     text: m.text ?? "",
+    reactions: (m.reactions ?? []).map((r: { name: string }) => r.name),
   });
 
   return {
@@ -99,10 +104,21 @@ export function slackPort(h: Http, token: string, pauseMs = POST_PAUSE_MS): Slac
         unfurl_links: "false",
         unfurl_media: "false",
       };
+      if (m.icon) params.icon_emoji = m.icon;
       if (m.threadTs) params.thread_ts = m.threadTs;
       const body = await api("chat.postMessage", params);
       await h.sleep(pauseMs);
+      if (!fast && m.waitMs) await h.sleep(m.waitMs);
       return body.ts as string;
+    },
+
+    async update(channelId, ts, text) {
+      await api("chat.update", { channel: channelId, ts, text });
+      await h.sleep(pauseMs);
+    },
+
+    async react(channelId, ts, name) {
+      await api("reactions.add", { channel: channelId, timestamp: ts, name }, ["already_reacted"]);
     },
 
     async remove(channelId, ts) {
