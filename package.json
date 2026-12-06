@@ -17,7 +17,8 @@
     "reset-demo": "tsx scripts/reset-demo.ts",
     "verify-demo": "tsx scripts/verify-demo.ts",
     "typecheck": "tsc --noEmit",
-    "test": "node --import tsx --test \"test/**/*.test.ts\""
+    "test": "node --import tsx --test \"test/**/*.test.ts\"",
+    "demo-say": "tsx scripts/demo-say.ts"
   },
   "dependencies": {
     "@slack/bolt": "^5.2.0",

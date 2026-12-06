@@ -40,6 +40,7 @@ const running = await startSlackApp({
   config,
   store,
   log,
+  acceptSyntheticPersonas: process.env.DEMO_PERSONAS === "1",
 });
 
 let stopping = false;

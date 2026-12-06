@@ -372,3 +372,30 @@ describe("createCard", () => {
     assert.equal(await createCard(deps, eng, src), null);
   });
 });
+
+describe("demo persona posts", () => {
+  const persona = (over: Partial<MessageEventPayload> = {}) =>
+    msg({ bot_id: "B0APP", user: BOT, username: "Dana (client, synthetic)", subtype: "bot_message", ...over });
+
+  it("are ignored unless demo mode is on", async () => {
+    const { deps, slack } = setup();
+    await receive(deps, "Ev1", persona());
+    assert.equal(slack.posted.length, 0);
+  });
+
+  it("make a card named after the persona when demo mode is on", async () => {
+    const { deps, slack } = setup();
+    deps.acceptSyntheticPersonas = true;
+    await receive(deps, "Ev1", persona());
+    assert.equal(slack.posted.length, 1);
+    assert.match(JSON.stringify(slack.posted[0]!.blocks), /\*Dana \(client, synthetic\)\*/);
+  });
+
+  it("do not let any other bot name pass as a persona", async () => {
+    const { deps, slack } = setup();
+    deps.acceptSyntheticPersonas = true;
+    await receive(deps, "Ev1", persona({ username: "Deploy Bot" }));
+    await receive(deps, "Ev2", persona({ username: "Dana <!channel> (client, synthetic)" }));
+    assert.equal(slack.posted.length, 0);
+  });
+});

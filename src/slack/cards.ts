@@ -36,7 +36,11 @@ const STATUS_LINE: Record<Exclude<Card["status"], "open">, string> = {
 
 /** The DM the PM sees. While the card is open it has buttons; afterwards it shows the outcome. */
 export function renderCard(card: Card): { text: string; blocks: SlackBlock[] } {
-  const who = card.author ? `<@${card.author}>` : "someone";
+  const who = !card.author
+    ? "someone"
+    : /^[UW][A-Z0-9]{6,}$/.test(card.author)
+      ? `<@${card.author}>`
+      : `*${card.author.replace(/[*_~`<>&]/g, "")}*`;
   const link = card.permalink ? ` · <${card.permalink}|open in Slack>` : "";
   const blocks: SlackBlock[] = [
     { type: "header", text: { type: "plain_text", text: "New client message (skeleton card)" } },

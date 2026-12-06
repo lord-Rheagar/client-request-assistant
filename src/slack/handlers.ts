@@ -17,6 +17,11 @@ export interface Deps {
   config: Config;
   /** The bot's own user id, so the app never reacts to its own messages. */
   botUserId: string;
+  /**
+   * Demo mode only (DEMO_PERSONAS=1): treat posts by the synthetic personas ("Dana (client, synthetic)")
+   * as people, so a scripted client message can show the assistant at work. Off by default.
+   */
+  acceptSyntheticPersonas?: boolean;
   log: (msg: string, fields?: Record<string, unknown>) => void;
 }
 
@@ -31,8 +36,13 @@ export interface MessageEventPayload {
   user?: string;
   bot_id?: string;
   subtype?: string;
+  username?: string;
   text?: string;
 }
+
+const PERSONA_NAME = /^[^<>&\n]{1,60} \([a-z ]+, synthetic\)$/;
+export const isSyntheticPersona = (e: MessageEventPayload): boolean =>
+  Boolean(e.bot_id && e.username && PERSONA_NAME.test(e.username));
 
 export const engagementFor = (config: Config, channel: string): EngagementConfig | undefined =>
   config.engagements.find((e) => e.slack_channel_id === channel);
@@ -66,7 +76,7 @@ export async function processEvent(deps: Deps, eventId: string): Promise<void> {
       channel: event.channel,
       messageTs: event.ts,
       threadTs: event.thread_ts ?? null,
-      author: event.user ?? null,
+      author: (isSyntheticPersona(event) ? event.username : event.user) ?? null,
       text: event.text!,
     });
     deps.store.finishEvent(eventId, "done", card ? `card ${card.id}` : "card already existed");
@@ -79,9 +89,11 @@ export async function processEvent(deps: Deps, eventId: string): Promise<void> {
 
 function skipReason(deps: Deps, e: MessageEventPayload): string | null {
   if (!engagementFor(deps.config, e.channel)) return "channel is not in the config";
-  if (e.bot_id || e.user === deps.botUserId) return "message from a bot";
-  if (!ACCEPTED_SUBTYPES.has(e.subtype)) return `subtype ${e.subtype}`;
-  if (!e.user) return "no author";
+  const persona = deps.acceptSyntheticPersonas === true && isSyntheticPersona(e);
+  if (!persona && (e.bot_id || e.user === deps.botUserId)) return "message from a bot";
+  if (!persona && !ACCEPTED_SUBTYPES.has(e.subtype)) return `subtype ${e.subtype}`;
+  if (persona && e.subtype && e.subtype !== "bot_message" && !ACCEPTED_SUBTYPES.has(e.subtype)) return `subtype ${e.subtype}`;
+  if (!persona && !e.user) return "no author";
   if (!e.text?.trim()) return "no text";
   return null;
 }
