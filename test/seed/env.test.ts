@@ -37,3 +37,11 @@ test("slack-manifest.yaml parses and has what the seed and the plan need", () =>
   assert.equal(m.settings.socket_mode_enabled, true);
   assert.deepEqual(m.settings.event_subscriptions.bot_events.sort(), ["message.channels", "message.groups", "message.im"]);
 });
+
+test("the Linear team key is optional, upper-cased, and checked for shape", () => {
+  const plain = readSeedEnv(GOOD);
+  assert.ok("env" in plain && plain.env.linearTeamKey === undefined);
+  const set = readSeedEnv({ ...GOOD, SEED_LINEAR_TEAM_KEY: "tic" });
+  assert.ok("env" in set && set.env.linearTeamKey === "TIC");
+  assert.ok("problems" in readSeedEnv({ ...GOOD, SEED_LINEAR_TEAM_KEY: "not a key" }));
+});

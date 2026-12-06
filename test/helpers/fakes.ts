@@ -58,7 +58,7 @@ export class FakeLinear implements LinearPort {
   private n = 0;
   private commentN = 0;
 
-  async ensureTeam(key: string) {
+  async ensureTeam(key: string, _name?: string) {
     this.teamCreated++;
     return { id: "team-1", key };
   }

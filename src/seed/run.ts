@@ -37,6 +37,9 @@ export function readSeedEnv(source: NodeJS.ProcessEnv): { env: SeedEnv } | { pro
   if (!pm) problems.push("SEED_SLACK_PM_USER_ID is not set. In Slack: your profile > ... > Copy member ID.");
   else if (!/^[UW][A-Z0-9]{8,}$/.test(pm)) problems.push(`SEED_SLACK_PM_USER_ID "${pm}" is not a Slack member ID (starts with U or W).`);
 
+  const teamKey = get("SEED_LINEAR_TEAM_KEY");
+  if (teamKey && !/^[A-Za-z0-9]{1,7}$/.test(teamKey)) problems.push(`SEED_LINEAR_TEAM_KEY "${teamKey}" is not a Linear team key (letters and digits, the prefix on issue IDs such as TIC-31).`);
+
   if (problems.length > 0) return { problems };
   return {
     env: {
@@ -45,6 +48,7 @@ export function readSeedEnv(source: NodeJS.ProcessEnv): { env: SeedEnv } | { pro
       NOTION_TOKEN: get("NOTION_TOKEN"),
       notionRootPageId: root,
       pmSlackUserId: pm,
+      ...(teamKey && { linearTeamKey: teamKey.toUpperCase() }),
     },
   };
 }

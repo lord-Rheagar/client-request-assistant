@@ -15,6 +15,8 @@ export interface DemoInputs {
   notionRootPageId: string;
   /** Your own Slack member ID. You receive the private cards later. */
   pmSlackUserId: string;
+  /** Use an existing Linear team instead of creating the fixture's (for example when the workspace already has one). */
+  linearTeamKey?: string;
 }
 
 /** Everything the later steps need to know about the workspaces. */
@@ -108,7 +110,7 @@ export async function prepare(ports: Ports, fx: Fixture, inputs: DemoInputs, log
   await ports.slack.invite(channel.id, inputs.pmSlackUserId);
   for (const id of Object.values(slackIds)) if (id) await ports.slack.invite(channel.id, id);
 
-  const team = await ports.linear.ensureTeam(fx.linear.teamKey, fx.linear.teamName);
+  const team = await ports.linear.ensureTeam(inputs.linearTeamKey ?? fx.linear.teamKey, fx.linear.teamName);
   for (const s of fx.linear.customStates) await ports.linear.ensureState(team.id, s.name, s.type);
   const states = await ports.linear.states(team.id);
   const labelIds = new Map<string, string>();

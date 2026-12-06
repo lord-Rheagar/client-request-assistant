@@ -27,7 +27,7 @@ Slack cannot post as another member, so these are labelled bot messages, not mes
 
 1. Create a free workspace.
 2. Settings > Account > Security & access > Personal API keys: create one, put it in `.env` as `LINEAR_API_KEY`.
-3. Nothing else. The seed creates the team (key `KES`), the two workflow states ("Pending verification",
+3. Nothing else. The seed creates the team (key `KES`, or set `SEED_LINEAR_TEAM_KEY` in `.env` to use a team you already have, for example `TIC`), the two workflow states ("Pending verification",
    "Needs lead decision"), the labels, the project and seven issues. If your workspace plan cannot create
    a team through the API, create a team named "Kestrel Lend" with key `KES` yourself and run again.
 4. Optional: invite and accept members named `Tomas` and `Ruth`. Issues owned by them are then assigned to

@@ -182,3 +182,14 @@ test("runDemo reports a refusal instead of throwing", async () => {
   assert.equal(code, 1);
   assert.ok(lines.some((l) => /Refused: .*Company wiki/.test(l)));
 });
+
+test("an existing Linear team key is used instead of the fixture's", async () => {
+  const w = fakeWorld();
+  const asked: string[] = [];
+  const original = w.linear.ensureTeam.bind(w.linear);
+  w.linear.ensureTeam = async (key: string, name: string) => (asked.push(key), original(key, name));
+  const r = await prepare(w.ports, fx, { ...INPUTS, linearTeamKey: "TIC" }, quiet);
+  assert.deepEqual(asked, ["TIC"]);
+  assert.equal(r.teamKey, "TIC");
+  assert.equal(renderConfig(fx, r).yaml.includes("team_key: TIC"), true);
+});
