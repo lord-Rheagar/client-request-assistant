@@ -10,12 +10,15 @@ const KEEP_SUBTYPES = new Set([undefined, "bot_message", "thread_broadcast"]);
 /**
  * `pauseMs` is the minimum gap after each post (Slack's rate limit). Each message may ask for a longer
  * `waitMs` so the channel fills at a human pace; `fast` ignores that extra wait.
+ *
+ * `userTokens` are the personas' own tokens (SLACK_USER_TOKEN_*). demo-say posts with them, and the bot
+ * cannot delete those posts (cant_delete_message), so reset deletes each with its author's token.
  */
-export function slackPort(h: Http, token: string, pauseMs = POST_PAUSE_MS, fast = false): SlackPort {
-  async function api(method: string, params: Record<string, string> = {}, allow: string[] = []): Promise<any> {
+export function slackPort(h: Http, token: string, pauseMs = POST_PAUSE_MS, fast = false, userTokens: readonly string[] = []): SlackPort {
+  async function api(method: string, params: Record<string, string> = {}, allow: string[] = [], as = token): Promise<any> {
     const r = await request(h, `https://slack.com/api/${method}`, {
       method: "POST",
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/x-www-form-urlencoded" },
+      headers: { Authorization: `Bearer ${as}`, "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams(params),
     });
     const body = r.body;
@@ -27,6 +30,18 @@ export function slackPort(h: Http, token: string, pauseMs = POST_PAUSE_MS, fast 
     }
     throw new ServiceError("Slack", `${method} failed: ${code}`);
   }
+
+  /** Slack user id -> that person's token, learned once with auth.test. */
+  let owners: Promise<Map<string, string>> | null = null;
+  const ownerTokens = () =>
+    (owners ??= (async () => {
+      const map = new Map<string, string>();
+      for (const t of userTokens) {
+        const who = await api("auth.test", {}, ["invalid_auth", "token_revoked", "account_inactive"], t);
+        if (who.ok && who.user_id) map.set(who.user_id, t);
+      }
+      return map;
+    })());
 
   async function pages(method: string, params: Record<string, string>, pick: (b: any) => any[]): Promise<any[]> {
     const out: any[] = [];
@@ -44,6 +59,7 @@ export function slackPort(h: Http, token: string, pauseMs = POST_PAUSE_MS, fast 
     threadTs: parentTs,
     author: m.username ?? m.user ?? "unknown",
     isBot: Boolean(m.bot_id),
+    userId: m.user ?? null,
     text: m.text ?? "",
     reactions: (m.reactions ?? []).map((r: { name: string }) => r.name),
   });
@@ -121,8 +137,17 @@ export function slackPort(h: Http, token: string, pauseMs = POST_PAUSE_MS, fast 
       await api("reactions.add", { channel: channelId, timestamp: ts, name }, ["already_reacted"]);
     },
 
-    async remove(channelId, ts) {
-      await api("chat.delete", { channel: channelId, ts }, ["message_not_found"]);
+    async remove(channelId, ts, userId) {
+      const r = await api("chat.delete", { channel: channelId, ts }, ["message_not_found", "cant_delete_message"]);
+      if (r.ok || r.error === "message_not_found") return;
+      const own = userId ? (await ownerTokens()).get(userId) : undefined;
+      if (!own) {
+        throw new ServiceError(
+          "Slack",
+          `chat.delete failed: cant_delete_message. Message ${ts} was posted from a person's account${userId ? ` (${userId})` : ""}; set that person's SLACK_USER_TOKEN_<NAME> in .env so reset can delete it, or delete it in Slack.`,
+        );
+      }
+      await api("chat.delete", { channel: channelId, ts }, ["message_not_found"], own);
     },
   };
 }

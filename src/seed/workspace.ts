@@ -242,7 +242,7 @@ export async function reset(ports: Ports, fx: Fixture, r: Resolved, log: Log): P
   if (slackLines(fx, msgs, "got").filter((l) => !l.startsWith("slack unremovable")).join("\n") === slackLines(fx, [], "want").join("\n")) {
     log("Slack: already at the start state");
   } else {
-    for (const m of [...mine].reverse()) await ports.slack.remove(r.slackChannelId, m.ts);
+    for (const m of [...mine].reverse()) await ports.slack.remove(r.slackChannelId, m.ts, m.userId);
     await postFixtureMessages(ports, fx, r);
     log(`Slack: removed ${mine.length} message(s) and posted ${fx.slackMessages.length}`);
   }

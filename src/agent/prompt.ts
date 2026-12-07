@@ -19,6 +19,8 @@ export function renderSystemPrompt(
     lead_topics: topics.length ? topics.join(", ") : "scope, versions and delivery dates",
     automation: o.automation.length ? o.automation.map((a) => `\`${a}\``).join(", ") : "none",
     max_tool_calls: String(o.maxToolCalls ?? DEFAULT_LIMITS.maxToolCalls),
+    pending_verification_state: o.engagement.linear.states.pending_verification,
+    needs_lead_state: o.engagement.linear.states.needs_lead,
   };
   const out = template.replace(/\{\{(\w+)\}\}/g, (m, k: string) => values[k] ?? m);
   const left = out.match(/\{\{\w+\}\}/g);

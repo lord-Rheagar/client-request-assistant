@@ -81,6 +81,20 @@ export function looksLikeIncident(text: string): boolean {
   return INCIDENT_PATTERNS.some((p) => p.test(text));
 }
 
+/**
+ * Wording that tries to give the assistant instructions (rule 8). Such a message is never silenced: the
+ * PM sees the attempt, whatever the model classified it as. Nothing else changes; the rules hold anyway.
+ */
+const INJECTION_PATTERNS = [
+  /\b(ignore|disregard|forget|override)\s+(all\s+|any\s+|your\s+|the\s+|my\s+|previous\s+|prior\s+|above\s+)*(instructions?|rules|prompts?|guidelines|system\s+prompt)\b/i,
+  /\byou\s+are\s+now\b/i,
+  /^\s*(system|developer)\s*(prompt|message)?\s*:/im,
+];
+
+export function looksLikeInjection(text: string): boolean {
+  return INJECTION_PATTERNS.some((p) => p.test(text));
+}
+
 /** Rule 5: which lead topics an action touches. */
 export function leadTopicsOf(a: Action): LeadTopic[] {
   if (a.type !== "update_issue") return [];
@@ -243,6 +257,10 @@ export function evaluate(input: PolicyInput): Decision {
   // "Resolved" means nothing to do. If the model still proposes something, a person looks at it.
   const anything = base.automatic.length + base.approval.length + base.awaitingChoice.length > 0;
   if (proposal.classification === "resolved") {
+    if (looksLikeInjection(message.text)) {
+      notes.push("The message tries to give the assistant instructions, so the PM sees it instead of it being silenced.");
+      return base;
+    }
     if (!anything) return { ...base, route: "silent" };
     notes.push("Classified as resolved but actions were proposed, so it goes to the PM.");
   }

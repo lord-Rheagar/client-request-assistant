@@ -20,6 +20,7 @@
     "test": "node --import tsx --test \"test/**/*.test.ts\"",
     "demo-say": "tsx scripts/demo-say.ts",
     "agent": "tsx scripts/agent.ts",
+    "scenarios": "tsx scripts/scenarios.ts",
     "tick": "tsx scripts/tick.ts"
   },
   "dependencies": {

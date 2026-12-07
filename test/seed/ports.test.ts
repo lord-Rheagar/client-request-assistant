@@ -240,3 +240,22 @@ test("Slack: reads the reactions on a message, and an already-added reaction is 
   assert.deepEqual((await slack.messages("C1"))[0]!.reactions, ["+1", "eyes"]);
   await slack.react("C1", "1", "+1");
 });
+
+test("Slack: a post from a persona's own account is deleted with that persona's token", async () => {
+  const s = stub((c) => {
+    if (method(c) === "auth.test") return c.auth === "Bearer xoxp-dana" ? { ok: true, user_id: "UDANA" } : { ok: true, user_id: "URUTH" };
+    if (method(c) === "chat.delete") return c.auth === "Bearer xoxb-t" ? { ok: false, error: "cant_delete_message" } : { ok: true };
+    return { ok: true };
+  });
+  const port = slackPort(s.http, "xoxb-t", 0, false, ["xoxp-ruth", "xoxp-dana"]);
+  await port.remove("C1", "5.0", "UDANA");
+  await port.remove("C1", "6.0", "UDANA");
+  const deletes = s.calls.filter((c) => method(c) === "chat.delete").map((c) => `${c.form.get("ts")} ${c.auth}`);
+  assert.deepEqual(deletes, ["5.0 Bearer xoxb-t", "5.0 Bearer xoxp-dana", "6.0 Bearer xoxb-t", "6.0 Bearer xoxp-dana"]);
+  assert.equal(s.calls.filter((c) => method(c) === "auth.test").length, 2, "each token is identified once");
+});
+
+test("Slack: with no token for the author, the delete fails with what to set", async () => {
+  const s = stub((c) => (method(c) === "chat.delete" ? { ok: false, error: "cant_delete_message" } : { ok: true, user_id: "URUTH" }));
+  await assert.rejects(slackPort(s.http, "xoxb-t", 0, false, ["xoxp-ruth"]).remove("C1", "5.0", "UDANA"), (e: Error) => e instanceof ServiceError && /SLACK_USER_TOKEN_<NAME>/.test(e.message) && /UDANA/.test(e.message));
+});

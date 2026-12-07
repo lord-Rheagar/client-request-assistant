@@ -53,8 +53,14 @@ export function readSeedEnv(source: NodeJS.ProcessEnv): { env: SeedEnv } | { pro
   };
 }
 
-export function realPorts(env: SeedEnv, http: Http = realHttp, fast = false): Ports {
-  return { slack: slackPort(http, env.SLACK_BOT_TOKEN, undefined, fast), linear: linearPort(http, env.LINEAR_API_KEY), notion: notionPort(http, env.NOTION_TOKEN) };
+/** The personas' own Slack tokens (SLACK_USER_TOKEN_DANA and so on), so reset can delete what demo-say posted with them. */
+export const personaUserTokens = (source: NodeJS.ProcessEnv): string[] =>
+  Object.entries(source)
+    .filter(([k, v]) => k.startsWith("SLACK_USER_TOKEN_") && v?.trim().startsWith("xoxp-"))
+    .map(([, v]) => v!.trim());
+
+export function realPorts(env: SeedEnv, http: Http = realHttp, fast = false, userTokens: readonly string[] = personaUserTokens(process.env)): Ports {
+  return { slack: slackPort(http, env.SLACK_BOT_TOKEN, undefined, fast, userTokens), linear: linearPort(http, env.LINEAR_API_KEY), notion: notionPort(http, env.NOTION_TOKEN) };
 }
 
 export const CONFIG_OUT = "data/demo-config.yaml";

@@ -85,6 +85,8 @@ export interface SlackMessage {
   text: string;
   /** Emoji names on the message, without colons. */
   reactions: string[];
+  /** The Slack account that posted it, when it was a person's account (demo-say with a user token). */
+  userId?: string | null;
 }
 
 export interface SlackPort {
@@ -97,7 +99,8 @@ export interface SlackPort {
   post(channelId: string, m: { text: string; author: string; icon?: string; threadTs?: string; waitMs?: number }): Promise<string>;
   update(channelId: string, ts: string, text: string): Promise<void>;
   react(channelId: string, ts: string, name: string): Promise<void>;
-  remove(channelId: string, ts: string): Promise<void>;
+  /** Deletes a message. One posted from a person's account is deleted with that person's user token, if set. */
+  remove(channelId: string, ts: string, userId?: string | null): Promise<void>;
 }
 
 export interface LinearState {

@@ -7,7 +7,8 @@
  * Phase 4's terminal check: the real loop, model and read tools, on your synthetic workspaces.
  * Nothing is written anywhere: the model only reads, and this script applies none of the actions.
  * A scripted message is not posted to Slack; the agent sees it as a new top-level message.
- * The version-b scenario is checked against the expected result from the build plan (section 8).
+ * A scenario is checked against its expected result from the build plan (section 8). For all seven,
+ * three rounds in a row, use npm run scenarios.
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { loadConfig } from "../src/config/config.ts";
@@ -18,7 +19,7 @@ import { evaluate } from "../src/agent/policy.ts";
 import { loadSystemPrompt } from "../src/agent/prompt.ts";
 import { actionIssue, actionText } from "../src/agent/proposal.ts";
 import { linearReader, type Readers, slackReader, type ThreadMessage } from "../src/agent/readers.ts";
-import { checkVersionB } from "../src/agent/scenarios.ts";
+import { CHECKERS, isScenarioName } from "../src/agent/scenarios.ts";
 import { startLedger, type ToolContext } from "../src/agent/tools.ts";
 import { SCENARIOS } from "../src/demo/say.ts";
 import { realHttp } from "../src/seed/http.ts";
@@ -140,9 +141,10 @@ const file = `data/agent-runs/${new Date().toISOString().replace(/[:.]/g, "-")}-
 writeFileSync(file, JSON.stringify({ model: client.model, message, outcome, decision, sources_read: ledger.all().map((s) => s.ref) }, null, 2));
 console.log(`\nRun saved to ${file}`);
 
-if (scenario === "version-b") {
-  const r = checkVersionB(outcome, decision, ledger, engagement);
-  console.log(`\nScenario version-b (build plan section 8): ${r.pass ? "PASS" : "FAIL"}`);
+if (scenario && isScenarioName(scenario)) {
+  const r = CHECKERS[scenario](outcome, decision, ledger, engagement);
+  console.log(`
+Scenario ${scenario} (build plan section 8): ${r.pass ? "PASS" : "FAIL"}`);
   for (const c of r.checks) console.log(`  ${c.ok ? "ok  " : "FAIL"} ${c.name}: ${c.detail}`);
   process.exit(r.pass ? 0 : 1);
 }
