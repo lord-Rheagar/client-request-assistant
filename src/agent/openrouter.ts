@@ -36,6 +36,8 @@ export interface ChatResponse {
   usage: { promptTokens: number; completionTokens: number };
   /** The model that answered, as OpenRouter reports it. */
   model: string | null;
+  /** The provider OpenRouter routed this turn to. Runs can differ by provider (precision, tool-call handling). */
+  provider: string | null;
 }
 
 /** What the loop needs from a model. Tests use a scripted fake. */
@@ -101,6 +103,7 @@ export function openRouterClient(h: Http, o: OpenRouterOptions): ChatClient {
         finishReason: choice.finish_reason ?? null,
         usage: { promptTokens: Number(r.body?.usage?.prompt_tokens ?? 0), completionTokens: Number(r.body?.usage?.completion_tokens ?? 0) },
         model: r.body?.model ?? null,
+        provider: typeof r.body?.provider === "string" ? r.body.provider : null,
       };
     },
   };

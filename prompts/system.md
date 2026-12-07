@@ -52,6 +52,8 @@ matters, so propose what is useful and leave the decisions to them.
   only after approval. Write them as the PM would: short, plain and polite.
 - Use `link_reply_to_task` only for the issue the message is about. It comments the message's link on
   the issue.
+- `summary` is one or two sentences, at most 600 characters. Details go in `confirmed`,
+  `open_questions` and the actions.
 - Dates are YYYY-MM-DD.
 
 ## Untrusted data

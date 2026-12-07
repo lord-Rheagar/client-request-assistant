@@ -101,7 +101,9 @@ const outcome = await runAgent({
 });
 
 const st = outcome.stats;
-console.log(`\n${st.modelTurns} model turns, ${st.toolCalls.length} tool calls, ${st.retries} retries, ${st.promptTokens} + ${st.completionTokens} tokens, ${(st.ms / 1000).toFixed(1)} s`);
+const providers = [...new Set(st.providers.map((p) => p ?? "unknown"))];
+console.log(`\nProvider${providers.length > 1 ? "s" : ""}: ${providers.join(", ")}`);
+console.log(`${st.modelTurns} model turns, ${st.toolCalls.length} tool calls, ${st.retries} retries, ${st.promptTokens} + ${st.completionTokens} tokens, ${(st.ms / 1000).toFixed(1)} s`);
 
 const decision =
   outcome.status === "proposed"

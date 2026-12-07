@@ -40,6 +40,8 @@ export interface ToolCallRecord {
 
 export interface LoopStats {
   model: string;
+  /** Provider of each model turn, in order (null when OpenRouter did not say). */
+  providers: (string | null)[];
   modelTurns: number;
   toolCalls: ToolCallRecord[];
   retries: number;
@@ -104,7 +106,7 @@ async function loop(input: AgentInput, limits: LoopLimits, deadline: AbortSignal
   const { client, ctx } = input;
   const started = Date.now();
   const tools = toolDefinitions();
-  const stats: LoopStats = { model: client.model, modelTurns: 0, toolCalls: [], retries: 0, promptTokens: 0, completionTokens: 0, ms: 0 };
+  const stats: LoopStats = { model: client.model, providers: [], modelTurns: 0, toolCalls: [], retries: 0, promptTokens: 0, completionTokens: 0, ms: 0 };
   const messages: ChatMessage[] = [
     { role: "system", content: input.systemPrompt },
     { role: "user", content: userMessage(ctx) },
@@ -138,6 +140,7 @@ async function loop(input: AgentInput, limits: LoopLimits, deadline: AbortSignal
       throw e;
     }
     stats.modelTurns++;
+    stats.providers.push(res.provider);
     stats.promptTokens += res.usage.promptTokens;
     stats.completionTokens += res.usage.completionTokens;
     input.onStep?.({ kind: "model", text: res.text, calls: res.toolCalls.map((c) => c.name) });

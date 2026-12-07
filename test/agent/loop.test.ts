@@ -44,6 +44,7 @@ class ScriptedModel implements ChatClient {
       finishReason: t.calls?.length ? "tool_calls" : "stop",
       usage: { promptTokens: 100, completionTokens: 10 },
       model: this.model,
+      provider: "ScriptedCo",
     };
   }
 }
@@ -81,6 +82,7 @@ describe("agent loop", () => {
     assert.equal(out.stats.modelTurns, 2);
     assert.equal(out.stats.toolCalls.length, 5);
     assert.equal(out.stats.promptTokens, 200);
+    assert.deepEqual(out.stats.providers, ["ScriptedCo", "ScriptedCo"]);
     assert.ok(ctx.ledger.has(SCOPE) && ctx.ledger.has("linear:TIC-31"), "the tools recorded what they returned");
 
     // Every tool call was answered, with its id, before the next request.
@@ -293,6 +295,7 @@ describe("OpenRouter client", () => {
   test("sends the tools, the model and no fallback models; reads tool calls back", async () => {
     const { h, sent } = stub(200, {
       model: "vendor/model-x",
+      provider: "DeepInfra",
       choices: [{ finish_reason: "tool_calls", message: { content: "", tool_calls: [{ id: "c1", type: "function", function: { name: "get_roster", arguments: "{}" } }] } }],
       usage: { prompt_tokens: 1200, completion_tokens: 30 },
     });
@@ -312,6 +315,7 @@ describe("OpenRouter client", () => {
     assert.deepEqual(r.toolCalls, [{ id: "c1", name: "get_roster", arguments: "{}" }]);
     assert.equal(r.text, null);
     assert.deepEqual(r.usage, { promptTokens: 1200, completionTokens: 30 });
+    assert.equal(r.provider, "DeepInfra");
   });
 
   test("errors become ServiceErrors a person can act on", async () => {
