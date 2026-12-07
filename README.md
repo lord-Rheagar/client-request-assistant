@@ -11,15 +11,15 @@ project manager's approval.
 
 ## Status
 
-Built in phases. Phases 0 to 3 exist so far.
+Built in phases. Phases 0 to 4 exist so far.
 
 | Phase | Work | State |
 | --- | --- | --- |
 | 0 | Repository, config loader, `check-setup` | Done |
 | 1 | Synthetic workspaces, seed and reset scripts | Done; run on live workspaces |
 | 2 | Slack skeleton: events, dedupe, test card | Done; run on live Slack |
-| 3 | Read tools, `propose_actions`, policy rules | Done; policy tested offline, no model yet. Read tools not yet run against live services |
-| 4 | Agent loop on OpenRouter | Not started |
+| 3 | Read tools, `propose_actions`, policy rules | Done; policy tested offline; read tools run against live services |
+| 4 | Agent loop on OpenRouter | Built; tested offline with a scripted model. Not yet run on a real model |
 | 5 | Approval card and executor | Not started |
 | 6 | Reminders, App Home, heartbeat | Not started |
 | 7 | Scenario tests | Not started |
@@ -68,6 +68,28 @@ nothing is sent to the client or written to Linear or Notion. You can also right
 choose "Send to assistant" (PM only). `npm run show-log` prints every logged click. Events are stored in
 SQLite (`data/assistant.db`) so Slack retries do not make a second card, and an event that was accepted
 but not finished is picked up again after a restart. The OpenRouter settings are not needed yet.
+
+### Run the agent from the terminal (phase 4)
+
+```bash
+npm run agent -- version-b                  # a scripted scenario (npm run agent lists them)
+npm run agent -- dana "Is Friday still on?" # any message, as a roster member
+npm run agent -- --ts 1767600000.000100     # a message already in the channel
+```
+
+This runs the real agent loop: the model on OpenRouter reads the engagement's Slack channel, Linear issues
+and Notion pages with read-only tools, then calls `propose_actions` once. The proposal goes through the
+policy rules and the terminal prints what would be automatic, what needs approval and what the rules
+rejected. Nothing is posted or changed: a scripted message is not posted to Slack, and no action is
+applied. Each run is saved in `data/agent-runs/`. For `version-b` the result is checked against the
+expected outcome in the build plan and the command exits 1 on a failed check.
+
+The loop is bounded: at most 12 read-tool calls per message (after the 12th, one more turn to propose),
+invalid output (bad arguments, unknown tool, text instead of a tool call) retried at most twice, and a
+3-minute deadline. Anything else ends in the same fallback: "the agent could not process this message",
+with the link, for the PM. The system prompt is in [prompts/system.md](prompts/system.md). Requests ask
+OpenRouter to route only to providers that support every parameter sent (tools included), and never to
+switch to another model.
 
 Other commands: `npm test` (no network, no keys needed) and `npm run typecheck`.
 

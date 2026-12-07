@@ -18,7 +18,8 @@
     "verify-demo": "tsx scripts/verify-demo.ts",
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test \"test/**/*.test.ts\"",
-    "demo-say": "tsx scripts/demo-say.ts"
+    "demo-say": "tsx scripts/demo-say.ts",
+    "agent": "tsx scripts/agent.ts"
   },
   "dependencies": {
     "@slack/bolt": "^5.2.0",

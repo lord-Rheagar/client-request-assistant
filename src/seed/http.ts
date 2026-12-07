@@ -18,10 +18,16 @@ export interface Reply {
 
 const MAX_TRIES = 5;
 
-/** One request. Waits and retries when a service answers 429 (rate limited). */
-export async function request(h: Http, url: string, init: RequestInit = {}): Promise<Reply> {
+/**
+ * One request. Waits and retries when a service answers 429 (rate limited).
+ * Each try times out after `timeoutMs` (default 30 s); a caller's own signal (an overall deadline) also stops it.
+ */
+export async function request(h: Http, url: string, init: RequestInit = {}, timeoutMs = 30_000): Promise<Reply> {
   for (let attempt = 1; ; attempt++) {
-    const res = await h.fetch(url, { ...init, signal: AbortSignal.timeout(30_000) });
+    init.signal?.throwIfAborted();
+    const timeout = AbortSignal.timeout(timeoutMs);
+    const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+    const res = await h.fetch(url, { ...init, signal });
     if (res.status === 429 && attempt < MAX_TRIES) {
       const wait = Number(res.headers.get("retry-after"));
       await h.sleep((Number.isFinite(wait) && wait > 0 ? wait : 2 * attempt) * 1000);

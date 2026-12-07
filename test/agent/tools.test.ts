@@ -70,7 +70,7 @@ describe("read tools", () => {
     assert.match(c.ledger.get("linear:TIC-33")!.text, /Tomas/);
     for (const id of ["TIC-2", "OPS-9", "TIC-404"]) {
       const bad = await runTool("get_linear_issue", { identifier: id }, c);
-      assert.deepEqual(bad, { ok: false, error: `${id} is not an issue in this engagement.` });
+      assert.deepEqual(bad, { ok: false, error: `${id} is not an issue in this engagement.`, kind: "failed" });
       assert.equal(c.ledger.has(`linear:${id}`), false);
     }
   });
@@ -128,7 +128,7 @@ describe("read tools", () => {
     linear.issuesInScope = async () => {
       throw new ServiceError("Linear", "rate limited");
     };
-    assert.deepEqual(await runTool("search_linear", { text: "x" }, c), { ok: false, error: "Linear: rate limited" });
+    assert.deepEqual(await runTool("search_linear", { text: "x" }, c), { ok: false, error: "Linear: rate limited", kind: "failed" });
   });
 });
 

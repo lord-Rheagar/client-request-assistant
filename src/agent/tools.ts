@@ -179,7 +179,9 @@ export const READ_TOOLS = [
         pages: pages.map(({ id, p }) => {
           const ref = notionRef(id);
           ctx.ledger.add({ ref, kind: "notion", text: `${p.title}\n${p.text}` });
-          const line = p.text.split("\n").find((l) => score(l, ts) > 0) ?? p.text.slice(0, 200);
+          // The line matching the most search words, so the snippet shows why the page matched.
+          const best = p.text.split("\n").reduce<{ l: string; s: number }>((b, l) => (score(l, ts) > b.s ? { l, s: score(l, ts) } : b), { l: "", s: 0 });
+          const line = best.s > 0 ? best.l : p.text.slice(0, 200);
           return { ref, title: p.title, snippet: quoteUntrusted(line.slice(0, 300), { source: ref }) };
         }),
       };
@@ -215,7 +217,11 @@ export const READ_TOOLS = [
 export type ReadToolName = (typeof READ_TOOLS)[number]["name"];
 export const PROPOSE_TOOL = "propose_actions";
 
-export type ToolResult = { ok: true; result: unknown } | { ok: false; error: string };
+/**
+ * invalid: the model called it wrongly (unknown tool, bad arguments); counts toward the retry limit.
+ * failed: a well-formed call the tool refused or a service could not answer (out of scope, not found).
+ */
+export type ToolResult = { ok: true; result: unknown } | { ok: false; error: string; kind: "invalid" | "failed" };
 
 /**
  * Runs one tool call from the model. Bad arguments, unknown tools and out-of-scope reads come back as
@@ -223,15 +229,15 @@ export type ToolResult = { ok: true; result: unknown } | { ok: false; error: str
  */
 export async function runTool(name: string, rawArgs: unknown, ctx: ToolContext): Promise<ToolResult> {
   const t = READ_TOOLS.find((x) => x.name === name);
-  if (!t) return { ok: false, error: `Unknown tool "${name}". Read tools: ${READ_TOOLS.map((x) => x.name).join(", ")}; finish with ${PROPOSE_TOOL}.` };
+  if (!t) return { ok: false, error: `Unknown tool "${name}". Read tools: ${READ_TOOLS.map((x) => x.name).join(", ")}; finish with ${PROPOSE_TOOL}.`, kind: "invalid" };
   const parsed = t.schema.safeParse(rawArgs ?? {});
   if (!parsed.success) {
-    return { ok: false, error: `Invalid arguments for ${name}: ${parsed.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("; ")}` };
+    return { ok: false, error: `Invalid arguments for ${name}: ${parsed.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("; ")}`, kind: "invalid" };
   }
   try {
     return { ok: true, result: await (t.run as (a: unknown, c: ToolContext) => Promise<unknown>)(parsed.data, ctx) };
   } catch (e) {
-    if (e instanceof ToolError || e instanceof ServiceError) return { ok: false, error: e.message };
+    if (e instanceof ToolError || e instanceof ServiceError) return { ok: false, error: e.message, kind: "failed" };
     throw e;
   }
 }

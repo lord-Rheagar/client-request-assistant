@@ -15,10 +15,10 @@ const log = (msg: string, fields: Record<string, unknown> = {}) =>
 const dotenv = loadDotEnv();
 const { findings: envFindings, env } = checkEnv(process.env);
 const { findings: configFindings, config } = loadConfig(env.CONFIG_PATH ?? "config.yaml");
-// Phase 2 does not call the model yet, so a missing OpenRouter setting is a warning for now.
+// npm start does not call the model until phase 5 wires the agent into Slack, so a missing OpenRouter setting is a warning.
 const phase2Env = envFindings.map((f) =>
   f.item.startsWith("OPENROUTER_") && f.status === "missing"
-    ? { ...f, status: "warning" as const, message: `${f.message} Not needed until the agent loop (phase 4).` }
+    ? { ...f, status: "warning" as const, message: `${f.message} Needed by npm run agent; npm start uses it from phase 5.` }
     : f,
 );
 const startup = [...(dotenv ? [dotenv] : []), ...phase2Env, ...configFindings];
