@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { parseConfig } from "../../src/config/config.ts";
-import { editModal, quoteMessage, renderCard } from "../../src/slack/cards.ts";
+import { startLedger } from "../../src/agent/tools.ts";
+import { ProposalSchema } from "../../src/agent/proposal.ts";
+import type { LinearWriter } from "../../src/executor/linear.ts";
+import { fieldBlockId, quoteMessage } from "../../src/slack/cards.ts";
 import {
   acceptEvent,
-  createCard,
+  type AgentRunner,
   type Deps,
+  handleMessage,
   handleCardAction,
   handleEditSubmit,
   handleShortcut,
@@ -39,14 +43,14 @@ engagements:
 `;
 
 class FakeSlackApi implements SlackApi {
-  posted: { channel: string; text: string; blocks?: unknown[] }[] = [];
+  posted: { channel: string; text: string; blocks?: unknown[]; threadTs?: string }[] = [];
   updates: { channel: string; ts: string; blocks?: unknown[] }[] = [];
   ephemerals: { channel: string; user: string; text: string }[] = [];
   views: { triggerId: string; view: Record<string, unknown> }[] = [];
   failPost = false;
   failPermalink = false;
 
-  async postMessage(a: { channel: string; text: string; blocks?: unknown[] }) {
+  async postMessage(a: { channel: string; text: string; blocks?: unknown[]; threadTs?: string }) {
     if (this.failPost) throw new Error("channel_not_found");
     this.posted.push(a as never);
     return { channel: "D0DMCHANNEL", ts: `1700000000.00000${this.posted.length}` };
@@ -66,13 +70,27 @@ class FakeSlackApi implements SlackApi {
   }
 }
 
+/** A stand-in for the agent loop: every message gets a question card with one reply for the client. */
+const fakeAgent: AgentRunner = async (_e, message) => {
+  const ledger = startLedger(message);
+  const proposal = ProposalSchema.parse({
+    classification: "question",
+    summary: "The client asks a question.",
+    actions: [{ type: "ask_client", text: "Thanks, we are checking.", sources: [`slack:${message.ts}`] }],
+  });
+  const stats = { model: "fake", providers: [], modelTurns: 1, toolCalls: [], retries: 0, promptTokens: 0, completionTokens: 0, ms: 1 };
+  return { outcome: { status: "proposed", proposal, stats }, ledger };
+};
+
+const noLinear = new Proxy({}, { get: () => () => Promise.reject(new Error("no Linear in this test")) }) as LinearWriter;
+
 function setup() {
   const { config, findings } = parseConfig(CONFIG_YAML);
   assert.ok(config, JSON.stringify(findings));
   const store = new Store(":memory:");
   const slack = new FakeSlackApi();
   const logs: string[] = [];
-  const deps: Deps = { store, slack, config, botUserId: BOT, log: (m) => logs.push(m) };
+  const deps: Deps = { store, slack, config, agent: fakeAgent, linear: noLinear, botUserId: BOT, log: (m) => logs.push(m) };
   return { deps, store, slack, logs };
 }
 
@@ -201,7 +219,7 @@ describe("buttons", () => {
     return { ...t, card: t.store.cardForMessage(CHANNEL, "1700000001.000100")! };
   }
 
-  it("logs Approve, closes the card and removes the buttons", async () => {
+  it("logs Approve, runs the action, closes the card and removes the buttons", async () => {
     const { deps, store, slack, card } = await withCard();
     const r = await handleCardAction(deps, { cardId: card.id, kind: "approve", userId: PM });
     assert.equal(r, "done");
@@ -210,9 +228,12 @@ describe("buttons", () => {
       store.actionLog(card.id).map((e) => [e.action, e.allowed]),
       [["approve", true]],
     );
+    const reply = slack.posted.find((p) => p.channel === CHANNEL)!;
+    assert.equal(reply.text, "Thanks, we are checking.");
+    assert.equal(reply.threadTs, "1700000001.000100", "the reply goes into the client's thread");
     const update = JSON.stringify(slack.updates.at(-1)!.blocks);
     assert.doesNotMatch(update, /card_approve/);
-    assert.match(update, /Approve was clicked and logged/);
+    assert.match(update, /Approved\. 1 done/);
   });
 
   it("logs Reject the same way", async () => {
@@ -244,21 +265,23 @@ describe("buttons", () => {
     assert.equal(await handleCardAction(deps, { cardId: 999, kind: "approve", userId: PM }), "unknown_card");
   });
 
-  it("Edit opens the modal prefilled with the draft and carries the card id", async () => {
-    const { deps, slack, card } = await withCard();
+  const textField = (store: Store, cardId: number) => fieldBlockId(store.cardActions(cardId)[0]!.id, "text");
+
+  it("Edit opens the modal prefilled with the proposed text and carries the card id", async () => {
+    const { deps, slack, store, card } = await withCard();
     await handleCardAction(deps, { cardId: card.id, kind: "edit", userId: PM, triggerId: "trig1" });
     assert.equal(slack.views.length, 1);
     assert.equal(slack.views[0]!.triggerId, "trig1");
-    const view = slack.views[0]!.view as { private_metadata: string; blocks: { element?: { initial_value: string } }[] };
+    const view = slack.views[0]!.view as { private_metadata: string; blocks: { block_id?: string; element?: { initial_value: string } }[] };
     assert.equal(view.private_metadata, String(card.id));
-    assert.equal(view.blocks[0]!.element!.initial_value, card.draft);
+    assert.equal(view.blocks.find((b) => b.block_id === textField(store, card.id))!.element!.initial_value, "Thanks, we are checking.");
   });
 
-  it("saving the modal updates the draft on the card and logs it, without closing the card", async () => {
+  it("saving the modal updates the text on the card and logs it, without closing the card", async () => {
     const { deps, store, slack, card } = await withCard();
-    const r = await handleEditSubmit(deps, { cardId: card.id, userId: PM, value: "  Thanks, checking with Tomas.  " });
-    assert.equal(r, "done");
-    assert.equal(store.getCard(card.id)!.draft, "Thanks, checking with Tomas.");
+    const r = await handleEditSubmit(deps, { cardId: card.id, userId: PM, values: { [textField(store, card.id)]: "  Thanks, checking with Tomas.  " }, included: null });
+    assert.deepEqual(r, { status: "done" });
+    assert.equal((store.cardActions(card.id)[0]!.action as { text: string }).text, "Thanks, checking with Tomas.");
     assert.equal(store.getCard(card.id)!.status, "open");
     assert.match(JSON.stringify(slack.updates.at(-1)!.blocks), /Thanks, checking with Tomas/);
     assert.equal(store.actionLog(card.id)[0]!.action, "edit_saved");
@@ -266,15 +289,15 @@ describe("buttons", () => {
 
   it("does not save an edit from someone who is not the PM", async () => {
     const { deps, store, card } = await withCard();
-    const before = store.getCard(card.id)!.draft;
-    assert.equal(await handleEditSubmit(deps, { cardId: card.id, userId: CLIENT, value: "hacked" }), "denied");
-    assert.equal(store.getCard(card.id)!.draft, before);
+    const r = await handleEditSubmit(deps, { cardId: card.id, userId: CLIENT, values: { [textField(store, card.id)]: "hacked" }, included: null });
+    assert.deepEqual(r, { status: "denied" });
+    assert.equal((store.cardActions(card.id)[0]!.action as { text: string }).text, "Thanks, we are checking.");
   });
 
-  it("no button sends anything to the client channel", async () => {
-    const { deps, slack, card } = await withCard();
-    await handleCardAction(deps, { cardId: card.id, kind: "approve", userId: PM });
-    await handleEditSubmit(deps, { cardId: card.id, userId: PM, value: "x" });
+  it("Edit and Reject send nothing to the client channel", async () => {
+    const { deps, slack, store, card } = await withCard();
+    await handleEditSubmit(deps, { cardId: card.id, userId: PM, values: { [textField(store, card.id)]: "x" }, included: null });
+    await handleCardAction(deps, { cardId: card.id, kind: "reject", userId: PM });
     const all = [...slack.posted.map((p) => p.channel), ...slack.updates.map((u) => u.channel), ...slack.ephemerals.map((e) => e.channel)];
     assert.ok(!all.includes(CHANNEL), "nothing may be posted to the client channel");
   });
@@ -309,22 +332,10 @@ describe("message shortcut", () => {
 });
 
 describe("card rendering", () => {
-  it("states that it is a skeleton that sends nothing", () => {
-    const { store } = setup();
-    const card = store.insertCard({
-      engagement: "e",
-      source: "event",
-      channel: CHANNEL,
-      messageTs: "1.1",
-      threadTs: null,
-      author: CLIENT,
-      text: "hello",
-      permalink: null,
-      pmUserId: PM,
-      draft: "d",
-    })!;
-    assert.match(JSON.stringify(renderCard(card).blocks), /Nothing is sent, created or changed/);
-    assert.equal((editModal(card).blocks as unknown[]).length, 2);
+  it("says that nothing runs without approval", async () => {
+    const { deps, slack } = setup();
+    await receive(deps, "Ev1", msg());
+    assert.match(JSON.stringify(slack.posted[0]!.blocks), /Nothing reaches the client, Linear or a teammate unless you approve it/);
   });
 });
 
@@ -363,13 +374,13 @@ describe("KeyedQueue", () => {
   });
 });
 
-describe("createCard", () => {
-  it("returns null for a message that already has a card", async () => {
+describe("handleMessage", () => {
+  it("does not run the agent again for a message that already has a card", async () => {
     const { deps } = setup();
     const eng = deps.config.engagements[0]!;
-    const src = { source: "event" as const, channel: CHANNEL, messageTs: "5.5", threadTs: null, author: CLIENT, text: "hi" };
-    assert.ok(await createCard(deps, eng, src));
-    assert.equal(await createCard(deps, eng, src), null);
+    const src = { source: "event" as const, channel: CHANNEL, messageTs: "5.5", threadTs: null, author: CLIENT, userId: CLIENT, text: "hi" };
+    assert.equal((await handleMessage(deps, eng, src)).route, "pm_card");
+    assert.equal((await handleMessage(deps, eng, src)).route, "exists");
   });
 });
 

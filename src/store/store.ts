@@ -44,6 +44,72 @@ export interface LogEntry {
 
 type CardRow = Record<string, unknown>;
 
+/** What the agent produced for a card: the raw outcome, the proposal, the sources it read, and the policy decision. */
+export interface Analysis {
+  cardId: number;
+  kind: "proposal" | "fallback";
+  /** JSON of the AgentOutcome (stats, fallback text). */
+  outcome: unknown;
+  proposal: unknown | null;
+  /** The ledger's entries (SeenSource[]), so the policy can be run again later with the same evidence. */
+  sources: unknown[];
+  decision: unknown | null;
+  pmChoice: unknown | null;
+}
+
+export type ActionBucket = "automatic" | "approval" | "awaiting";
+/** proposed: waits for Approve. waiting: waits for a PM choice (rule 6). running / done / failed: execution. skipped: rejected or left out. */
+export type ActionStatus = "proposed" | "waiting" | "running" | "done" | "failed" | "skipped";
+
+export interface CardAction {
+  id: number;
+  cardId: number;
+  position: number;
+  bucket: ActionBucket;
+  /** The action as it will run (the PM's edits applied). */
+  action: unknown;
+  /** The action as the model proposed it. */
+  original: unknown;
+  flags: string[];
+  included: boolean;
+  status: ActionStatus;
+  result: string | null;
+}
+
+export interface AuditEntry {
+  id: number;
+  channel: string | null;
+  messageTs: string | null;
+  cardId: number | null;
+  kind: string;
+  detail: unknown;
+  at: string;
+}
+
+export interface FollowUp {
+  id: number;
+  cardId: number;
+  dueDate: string;
+  what: string;
+  issue: string | null;
+  status: string;
+}
+
+const toAction = (r: CardRow): CardAction => ({
+  id: r.id as number,
+  cardId: r.card_id as number,
+  position: r.position as number,
+  bucket: r.bucket as ActionBucket,
+  action: JSON.parse(r.action as string),
+  original: JSON.parse(r.original as string),
+  flags: JSON.parse(r.flags as string) as string[],
+  included: r.included === 1,
+  status: r.status as ActionStatus,
+  result: (r.result as string | null) ?? null,
+});
+
+const parseOrNull = (v: unknown) => (typeof v === "string" ? JSON.parse(v) : null);
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS events (
   event_id    TEXT PRIMARY KEY,
@@ -72,6 +138,45 @@ CREATE TABLE IF NOT EXISTS cards (
   status      TEXT NOT NULL DEFAULT 'open',
   created_at  TEXT NOT NULL,
   UNIQUE (channel, message_ts)
+);
+CREATE TABLE IF NOT EXISTS analyses (
+  card_id     INTEGER PRIMARY KEY,
+  kind        TEXT NOT NULL,
+  outcome     TEXT NOT NULL,
+  proposal    TEXT,
+  sources     TEXT NOT NULL,
+  decision    TEXT,
+  pm_choice   TEXT
+);
+CREATE TABLE IF NOT EXISTS card_actions (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  card_id     INTEGER NOT NULL,
+  position    INTEGER NOT NULL,
+  bucket      TEXT NOT NULL,
+  action      TEXT NOT NULL,
+  original    TEXT NOT NULL,
+  flags       TEXT NOT NULL,
+  included    INTEGER NOT NULL DEFAULT 1,
+  status      TEXT NOT NULL,
+  result      TEXT
+);
+CREATE TABLE IF NOT EXISTS audit (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  channel     TEXT,
+  message_ts  TEXT,
+  card_id     INTEGER,
+  kind        TEXT NOT NULL,
+  detail      TEXT NOT NULL,
+  at          TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS follow_ups (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  card_id     INTEGER NOT NULL,
+  due_date    TEXT NOT NULL,
+  what        TEXT NOT NULL,
+  issue       TEXT,
+  status      TEXT NOT NULL DEFAULT 'open',
+  created_at  TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS card_log (
   id        INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -107,8 +212,8 @@ export type NewCard = Pick<
 >;
 
 /**
- * SQLite store for the Slack skeleton: event dedupe, cards, and the button log.
- * Phase 5 and 6 add requests, approvals and follow-ups to the same file.
+ * SQLite store: event dedupe, cards, the button log, the agent's analysis of each card, the actions on
+ * each card and their results, follow-ups, and the audit log. Phase 6 adds requests to the same file.
  */
 export class Store {
   private db: Database.Database;
@@ -185,8 +290,13 @@ export class Store {
     return r.changes === 1 ? this.getCard(Number(r.lastInsertRowid)) : null;
   }
 
+  /** Removes a card and what belongs to it (used when its DM could not be sent, so a retry starts clean). */
   deleteCard(id: number): void {
-    this.db.prepare(`DELETE FROM cards WHERE id = ?`).run(id);
+    this.db.transaction(() => {
+      this.db.prepare(`DELETE FROM card_actions WHERE card_id = ?`).run(id);
+      this.db.prepare(`DELETE FROM analyses WHERE card_id = ?`).run(id);
+      this.db.prepare(`DELETE FROM cards WHERE id = ?`).run(id);
+    })();
   }
 
   setCardMessage(id: number, dmChannel: string, dmTs: string): void {
@@ -220,6 +330,140 @@ export class Store {
       action: r.action as string,
       allowed: r.allowed === 1,
       detail: (r.detail as string | null) ?? null,
+      at: r.at as string,
+    }));
+  }
+
+  /** Moves an open card to approved or rejected. False when it was already decided (a double click). */
+  decideCard(id: number, status: Exclude<CardStatus, "open">): boolean {
+    return this.db.prepare(`UPDATE cards SET status = ? WHERE id = ? AND status = 'open'`).run(status, id).changes === 1;
+  }
+
+  // ---------------------------------------------------------------- analysis
+
+  saveAnalysis(a: Analysis): void {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO analyses (card_id, kind, outcome, proposal, sources, decision, pm_choice) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        a.cardId,
+        a.kind,
+        JSON.stringify(a.outcome),
+        a.proposal == null ? null : JSON.stringify(a.proposal),
+        JSON.stringify(a.sources),
+        a.decision == null ? null : JSON.stringify(a.decision),
+        a.pmChoice == null ? null : JSON.stringify(a.pmChoice),
+      );
+  }
+
+  getAnalysis(cardId: number): Analysis | null {
+    const r = this.db.prepare(`SELECT * FROM analyses WHERE card_id = ?`).get(cardId) as CardRow | undefined;
+    if (!r) return null;
+    return {
+      cardId,
+      kind: r.kind as Analysis["kind"],
+      outcome: JSON.parse(r.outcome as string),
+      proposal: parseOrNull(r.proposal),
+      sources: JSON.parse(r.sources as string) as unknown[],
+      decision: parseOrNull(r.decision),
+      pmChoice: parseOrNull(r.pm_choice),
+    };
+  }
+
+  // ---------------------------------------------------------------- card actions
+
+  /** Replaces the card's actions that have not run, keeping those that ran (done or failed). */
+  replacePendingActions(
+    cardId: number,
+    items: { bucket: ActionBucket; action: unknown; flags: string[]; status: ActionStatus }[],
+  ): void {
+    const tx = this.db.transaction(() => {
+      this.db.prepare(`DELETE FROM card_actions WHERE card_id = ? AND status IN ('proposed', 'waiting', 'skipped')`).run(cardId);
+      const max = (this.db.prepare(`SELECT COALESCE(MAX(position), 0) AS m FROM card_actions WHERE card_id = ?`).get(cardId) as { m: number }).m;
+      const ins = this.db.prepare(
+        `INSERT INTO card_actions (card_id, position, bucket, action, original, flags, status) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      );
+      items.forEach((it, i) =>
+        ins.run(cardId, max + i + 1, it.bucket, JSON.stringify(it.action), JSON.stringify(it.action), JSON.stringify(it.flags), it.status),
+      );
+    });
+    tx();
+  }
+
+  cardActions(cardId: number): CardAction[] {
+    return (this.db.prepare(`SELECT * FROM card_actions WHERE card_id = ? ORDER BY position`).all(cardId) as CardRow[]).map(toAction);
+  }
+
+  /** Saves the PM's edit of one action and whether it is included. Only while it waits for approval. */
+  editAction(id: number, action: unknown, included: boolean): boolean {
+    return (
+      this.db
+        .prepare(`UPDATE card_actions SET action = ?, included = ? WHERE id = ? AND status = 'proposed'`)
+        .run(JSON.stringify(action), included ? 1 : 0, id).changes === 1
+    );
+  }
+
+  /** Claims an action for execution. False when it is not in the expected state, so nothing runs twice. */
+  claimAction(id: number, from: ActionStatus = "proposed"): boolean {
+    return this.db.prepare(`UPDATE card_actions SET status = 'running' WHERE id = ? AND status = ?`).run(id, from).changes === 1;
+  }
+
+  finishAction(id: number, status: "done" | "failed" | "skipped", result: string | null): void {
+    this.db.prepare(`UPDATE card_actions SET status = ?, result = ? WHERE id = ?`).run(status, result, id);
+  }
+
+  /** Marks every action of the card that has not run as skipped (Reject). */
+  skipPendingActions(cardId: number, why: string): void {
+    this.db
+      .prepare(`UPDATE card_actions SET status = 'skipped', result = ? WHERE card_id = ? AND status IN ('proposed', 'waiting')`)
+      .run(why, cardId);
+  }
+
+  // ---------------------------------------------------------------- follow-ups
+
+  addFollowUp(f: { cardId: number; dueDate: string; what: string; issue: string | null }): number {
+    const r = this.db
+      .prepare(`INSERT INTO follow_ups (card_id, due_date, what, issue, created_at) VALUES (?, ?, ?, ?, ?)`)
+      .run(f.cardId, f.dueDate, f.what, f.issue, this.now());
+    return Number(r.lastInsertRowid);
+  }
+
+  followUps(): FollowUp[] {
+    return (this.db.prepare(`SELECT * FROM follow_ups ORDER BY due_date, id`).all() as CardRow[]).map((r) => ({
+      id: r.id as number,
+      cardId: r.card_id as number,
+      dueDate: r.due_date as string,
+      what: r.what as string,
+      issue: (r.issue as string | null) ?? null,
+      status: r.status as string,
+    }));
+  }
+
+  // ---------------------------------------------------------------- audit
+
+  /** Every tool call, proposal, rule decision, approval and write (build plan 6). */
+  audit(e: { kind: string; detail: unknown; channel?: string | null; messageTs?: string | null; cardId?: number | null }): void {
+    this.db
+      .prepare(`INSERT INTO audit (channel, message_ts, card_id, kind, detail, at) VALUES (?, ?, ?, ?, ?, ?)`)
+      .run(e.channel ?? null, e.messageTs ?? null, e.cardId ?? null, e.kind, JSON.stringify(e.detail), this.now());
+  }
+
+  auditLog(filter: { cardId?: number; messageTs?: string } = {}): AuditEntry[] {
+    const rows = (
+      filter.cardId !== undefined
+        ? this.db.prepare(`SELECT * FROM audit WHERE card_id = ? ORDER BY id`).all(filter.cardId)
+        : filter.messageTs !== undefined
+          ? this.db.prepare(`SELECT * FROM audit WHERE message_ts = ? ORDER BY id`).all(filter.messageTs)
+          : this.db.prepare(`SELECT * FROM audit ORDER BY id`).all()
+    ) as CardRow[];
+    return rows.map((r) => ({
+      id: r.id as number,
+      channel: (r.channel as string | null) ?? null,
+      messageTs: (r.message_ts as string | null) ?? null,
+      cardId: (r.card_id as number | null) ?? null,
+      kind: r.kind as string,
+      detail: JSON.parse(r.detail as string),
       at: r.at as string,
     }));
   }

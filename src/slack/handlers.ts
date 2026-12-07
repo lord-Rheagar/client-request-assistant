@@ -1,23 +1,42 @@
+import { SourceLedger, type SeenSource } from "../agent/ledger.ts";
+import type { AgentOutcome } from "../agent/loop.ts";
+import { type Decision, evaluate, type PmChoice } from "../agent/policy.ts";
+import { type Action, ActionSchema, ProposalSchema } from "../agent/proposal.ts";
+import type { ToolContext } from "../agent/tools.ts";
 import type { Config, EngagementConfig } from "../config/config.ts";
-import type { Card, Store } from "../store/store.ts";
 import { PERSONA_USERNAMES } from "../demo/say.ts";
-import { editModal, renderCard, SKELETON_DRAFT, type SlackBlock } from "./cards.ts";
+import { alertResponders, type ExecContext, execute, type SlackWriter } from "../executor/executor.ts";
+import type { LinearWriter } from "../executor/linear.ts";
+import type { ActionBucket, ActionStatus, Card, CardAction, Store } from "../store/store.ts";
+import { type CardView, EDITABLE, editModal, fieldBlockId, renderCard, type SlackBlock } from "./cards.ts";
 
-/** The Slack calls the skeleton needs. Tests pass a fake; app.ts passes the real client. */
+/** The Slack calls the handlers need. Tests pass a fake; app.ts passes the real client. */
 export interface SlackApi {
-  postMessage(a: { channel: string; text: string; blocks?: SlackBlock[] }): Promise<{ channel: string; ts: string }>;
+  postMessage(a: { channel: string; text: string; blocks?: SlackBlock[]; threadTs?: string }): Promise<{ channel: string; ts: string }>;
   updateMessage(a: { channel: string; ts: string; text: string; blocks?: SlackBlock[] }): Promise<void>;
   postEphemeral(a: { channel: string; user: string; text: string }): Promise<void>;
   getPermalink(channel: string, ts: string): Promise<string | null>;
   openView(triggerId: string, view: Record<string, unknown>): Promise<void>;
 }
 
+/** Runs the agent loop on one message with the engagement's read tools. app.ts wires the real one. */
+export type AgentRunner = (engagement: EngagementConfig, message: ToolContext["message"] & { threadTs: string | null }) => Promise<{
+  outcome: AgentOutcome;
+  ledger: SourceLedger;
+}>;
+
 export interface Deps {
   store: Store;
   slack: SlackApi;
   config: Config;
+  /** The agent loop (phase 4). */
+  agent: AgentRunner;
+  /** The only Linear writes: used by the executor after the policy and, unless automatic, the PM said yes. */
+  linear: LinearWriter;
   /** The bot's own user id, so the app never reacts to its own messages. */
   botUserId: string;
+  /** e.g. https://example.slack.com/, to link Slack sources on the card. */
+  slackTeamUrl?: string;
   /**
    * Demo mode only (DEMO_PERSONAS=1): treat posts by the synthetic personas ("Dana (client, synthetic)")
    * as people, so a scripted client message can show the assistant at work. Off by default.
@@ -63,7 +82,7 @@ export function acceptEvent(deps: Deps, eventId: string, event: MessageEventPayl
   return isNew;
 }
 
-/** Works on a stored event: decides if it deserves a card, makes one, and records the outcome. */
+/** Works on a stored event: decides if it deserves the agent's attention, runs it, and records the outcome. */
 export async function processEvent(deps: Deps, eventId: string): Promise<void> {
   const stored = deps.store.getEvent(eventId);
   if (!stored || stored.status !== "pending") return;
@@ -77,21 +96,26 @@ export async function processEvent(deps: Deps, eventId: string): Promise<void> {
       return;
     }
     const engagement = engagementFor(deps.config, event.channel)!;
-    const card = await createCard(deps, engagement, {
+    const persona = isSyntheticPersona(event, deps.ownBotId) ? event.username! : null;
+    const r = await handleMessage(deps, engagement, {
       source: "event",
       channel: event.channel,
       messageTs: event.ts,
       threadTs: event.thread_ts ?? null,
-      author: (isSyntheticPersona(event, deps.ownBotId) ? event.username : event.user) ?? null,
+      author: persona ?? event.user ?? null,
+      // A persona post is made by the bot; the agent should see who it stands for.
+      userId: persona ? (personaSlackId(engagement, persona) ?? null) : (event.user ?? null),
       text: event.text!,
     });
-    deps.store.finishEvent(eventId, "done", card ? `card ${card.id}` : "card already existed");
+    deps.store.finishEvent(eventId, "done", r.note);
   } catch (err) {
     const note = err instanceof Error ? err.message : String(err);
     deps.store.finishEvent(eventId, "failed", note);
     deps.log("event failed", { eventId, error: note });
   }
 }
+
+const personaSlackId = (e: EngagementConfig, username: string) => e.roster.find((p) => username.startsWith(`${p.name} (`))?.slack ?? undefined;
 
 function skipReason(deps: Deps, e: MessageEventPayload): string | null {
   if (!engagementFor(deps.config, e.channel)) return "channel is not in the config";
@@ -116,17 +140,31 @@ export function postedViaAppForRosterMember(deps: Deps, e: MessageEventPayload):
   return Boolean(eng?.roster.some((r) => r.slack === e.user));
 }
 
-interface CardSource {
+export interface MessageSource {
   source: Card["source"];
   channel: string;
   messageTs: string;
   threadTs: string | null;
+  /** Shown on the card: a Slack user id or a persona name. */
   author: string | null;
+  /** The roster member's Slack id, for the agent. */
+  userId: string | null;
   text: string;
 }
 
-/** Creates the card and sends it to the PM as a DM. Returns null when this message already has a card. */
-export async function createCard(deps: Deps, engagement: EngagementConfig, src: CardSource): Promise<Card | null> {
+export type Route = "pm_card" | "fallback_card" | "incident" | "silent" | "exists";
+
+/**
+ * The worker's job for one message (build plan section 2): run the agent, apply the rules, then
+ * alert the responder, stay silent, or send the PM a card. Automatic actions run after the card is sent.
+ */
+export async function handleMessage(deps: Deps, engagement: EngagementConfig, src: MessageSource): Promise<{ route: Route; card: Card | null; note: string }> {
+  const at = { channel: src.channel, messageTs: src.messageTs };
+  if (deps.store.cardForMessage(src.channel, src.messageTs)) return { route: "exists", card: null, note: "card already existed" };
+  if (deps.store.auditLog({ messageTs: src.messageTs }).some((e) => e.kind === "routed" && e.channel === src.channel)) {
+    return { route: "exists", card: null, note: "message already handled" };
+  }
+
   let permalink: string | null = null;
   try {
     permalink = await deps.slack.getPermalink(src.channel, src.messageTs);
@@ -134,35 +172,210 @@ export async function createCard(deps: Deps, engagement: EngagementConfig, src: 
     deps.log("permalink failed", { error: String(err) });
   }
 
+  const { outcome, ledger } = await deps.agent(engagement, { ts: src.messageTs, text: src.text, userId: src.userId, permalink: permalink ?? undefined, threadTs: src.threadTs });
+  deps.store.audit({ ...at, kind: "agent_run", detail: { status: outcome.status, stats: outcome.stats, ...(outcome.status === "fallback" ? { reason: outcome.reason, detail: outcome.detail } : {}) } });
+
+  if (outcome.status === "fallback") {
+    deps.log("agent fallback", { messageTs: src.messageTs, reason: outcome.reason });
+    const card = await sendCard(deps, engagement, src, permalink, { kind: "fallback", outcome, sources: ledger.all(), draft: outcome.text }, []);
+    deps.store.audit({ ...at, cardId: card?.id, kind: "routed", detail: { route: "fallback_card" } });
+    return { route: "fallback_card", card, note: `fallback card ${card?.id} (${outcome.reason})` };
+  }
+
+  const decision = evaluate({
+    proposal: outcome.proposal,
+    engagement,
+    automation: deps.config.automation,
+    ledger,
+    message: { ts: src.messageTs, text: src.text, permalink: permalink ?? undefined },
+  });
+  deps.store.audit({ ...at, kind: "proposal", detail: outcome.proposal });
+  deps.store.audit({ ...at, kind: "decision", detail: decision });
+
+  if (decision.route === "incident") {
+    const writer = slackWriter(deps);
+    const sent = await alertResponders(writer, decision.incident!);
+    deps.store.audit({ ...at, kind: "incident_alert", detail: { ...sent, trigger: decision.incident!.trigger } });
+    if (sent.sent.length === 0) {
+      // Nobody was alerted: the PM must know, whatever rule 7 says about other actions.
+      const text = `Possible security incident, and the responder alert could not be sent (${sent.failed.map((f) => f.error).join("; ") || "no responder on the roster"}). Alert the responder yourself.`;
+      const card = await sendCard(deps, engagement, src, permalink, { kind: "fallback", outcome, sources: ledger.all(), draft: text }, []);
+      deps.store.audit({ ...at, cardId: card?.id, kind: "routed", detail: { route: "fallback_card", why: "incident alert failed" } });
+      return { route: "fallback_card", card, note: "incident alert failed; PM told" };
+    }
+    deps.store.audit({ ...at, kind: "routed", detail: { route: "incident" } });
+    deps.log("incident alert sent", { messageTs: src.messageTs, to: sent.sent });
+    return { route: "incident", card: null, note: `incident: responder alerted (${sent.sent.join(", ")})` };
+  }
+
+  if (decision.route === "silent") {
+    deps.store.audit({ ...at, kind: "routed", detail: { route: "silent" } });
+    deps.log("resolved, no card", { messageTs: src.messageTs });
+    return { route: "silent", card: null, note: "resolved: no DM" };
+  }
+
+  const card = await sendCard(deps, engagement, src, permalink, { kind: "proposal", outcome, sources: ledger.all(), decision, draft: decision.summary }, rowsFor(decision));
+  if (!card) return { route: "exists", card: null, note: "card already existed" };
+  deps.store.audit({ ...at, cardId: card.id, kind: "routed", detail: { route: "pm_card" } });
+
+  // Rule 9: what the config automates runs now, without waiting for the PM; the card shows the result.
+  const automatic = deps.store.cardActions(card.id).filter((r) => r.bucket === "automatic");
+  if (automatic.length) {
+    for (const row of automatic) await runAction(deps, card, row, "automatic");
+    await refreshCard(deps, card.id);
+  }
+  return { route: "pm_card", card: deps.store.getCard(card.id), note: `card ${card.id}` };
+}
+
+function rowsFor(d: Decision): { bucket: ActionBucket; action: Action; flags: string[]; status: ActionStatus }[] {
+  return [
+    ...d.approval.map((i) => ({ bucket: "approval" as const, action: i.action, flags: i.flags as string[], status: "proposed" as const })),
+    ...d.awaitingChoice.map((a) => ({ bucket: "awaiting" as const, action: a, flags: [], status: "waiting" as const })),
+    ...d.automatic.map((a) => ({ bucket: "automatic" as const, action: a, flags: [], status: "proposed" as const })),
+  ];
+}
+
+/** Stores the card with its analysis and actions, then sends it. If Slack refuses, nothing is kept, so a retry can work. */
+async function sendCard(
+  deps: Deps,
+  engagement: EngagementConfig,
+  src: MessageSource,
+  permalink: string | null,
+  a: { kind: "proposal" | "fallback"; outcome: AgentOutcome; sources: SeenSource[]; decision?: Decision; draft: string },
+  rows: ReturnType<typeof rowsFor>,
+): Promise<Card | null> {
   const card = deps.store.insertCard({
     engagement: engagement.name,
-    ...src,
+    source: src.source,
+    channel: src.channel,
+    messageTs: src.messageTs,
+    threadTs: src.threadTs,
+    author: src.author,
+    text: src.text,
     permalink,
     pmUserId: engagement.pm_slack_user_id,
-    draft: SKELETON_DRAFT,
+    draft: a.draft,
   });
   if (!card) return null;
+  deps.store.saveAnalysis({
+    cardId: card.id,
+    kind: a.kind,
+    outcome: a.outcome,
+    proposal: a.outcome.status === "proposed" ? a.outcome.proposal : null,
+    sources: a.sources,
+    decision: a.decision ?? null,
+    pmChoice: null,
+  });
+  deps.store.replacePendingActions(card.id, rows);
 
   try {
-    const view = renderCard(card);
-    const sent = await deps.slack.postMessage({ channel: card.pmUserId, ...view });
+    const sent = await deps.slack.postMessage({ channel: card.pmUserId, ...renderCard(buildView(deps, card.id)!) });
     deps.store.setCardMessage(card.id, sent.channel, sent.ts);
-    deps.log("card sent", { cardId: card.id, channel: card.channel, messageTs: card.messageTs });
+    deps.log("card sent", { cardId: card.id, kind: a.kind, messageTs: card.messageTs });
     return deps.store.getCard(card.id);
   } catch (err) {
-    // Nothing reached the PM, so drop the row; a retry or the shortcut can try again.
     deps.store.deleteCard(card.id);
     throw err;
   }
 }
 
+/** Everything the card shows, read back from the store. */
+export function buildView(deps: Deps, cardId: number): CardView | null {
+  const card = deps.store.getCard(cardId);
+  if (!card) return null;
+  const an = deps.store.getAnalysis(cardId);
+  const engagement = deps.config.engagements.find((e) => e.name === card.engagement);
+  const analysis: CardView["analysis"] = !an
+    ? null
+    : an.kind === "fallback"
+      ? { kind: "fallback", text: card.draft }
+      : { kind: "proposal", decision: an.decision as Decision, sources: an.sources as SeenSource[] };
+  return { card, analysis, actions: deps.store.cardActions(cardId), engagement, slackTeamUrl: deps.slackTeamUrl };
+}
+
+export async function refreshCard(deps: Deps, cardId: number): Promise<void> {
+  const view = buildView(deps, cardId);
+  if (!view?.card.dmChannel || !view.card.dmTs) return;
+  try {
+    await deps.slack.updateMessage({ channel: view.card.dmChannel, ts: view.card.dmTs, ...renderCard(view) });
+  } catch (err) {
+    deps.log("card update failed", { cardId, error: String(err) });
+  }
+}
+
+const slackWriter = (deps: Deps): SlackWriter => ({
+  post: (a) => deps.slack.postMessage({ channel: a.channel, text: a.text, threadTs: a.threadTs }),
+});
+
+/**
+ * The policy, run again on the stored proposal and evidence with the PM's current choices. An action runs
+ * only if the policy still puts the same action (as the model proposed it) in the bucket it is in now.
+ */
+function recheck(deps: Deps, card: Card, choice: PmChoice | null): Decision | null {
+  const an = deps.store.getAnalysis(card.id);
+  const engagement = deps.config.engagements.find((e) => e.name === card.engagement);
+  if (!an || an.kind !== "proposal" || !engagement) return null;
+  const ledger = new SourceLedger();
+  for (const s of an.sources as SeenSource[]) ledger.add(s);
+  return evaluate({
+    proposal: ProposalSchema.parse(an.proposal),
+    engagement,
+    automation: deps.config.automation,
+    ledger,
+    message: { ts: card.messageTs, text: card.text, permalink: card.permalink ?? undefined },
+    pmChoice: choice ?? undefined,
+  });
+}
+
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+/** Only the editable text fields may differ from what the model proposed. */
+function onlyTextEdited(row: CardAction): boolean {
+  const a = row.action as Record<string, unknown>;
+  const o = row.original as Record<string, unknown>;
+  const editable = new Set((EDITABLE[(o.type as Action["type"])] ?? []).map((f) => f.key));
+  const keys = new Set([...Object.keys(a), ...Object.keys(o)]);
+  return [...keys].every((k) => editable.has(k) || same(a[k], o[k]));
+}
+
+async function runAction(deps: Deps, card: Card, row: CardAction, by: "automatic" | "pm"): Promise<void> {
+  const engagement = deps.config.engagements.find((e) => e.name === card.engagement);
+  const at = { channel: card.channel, messageTs: card.messageTs, cardId: card.id };
+  const block = (why: string) => {
+    deps.store.finishAction(row.id, "failed", why);
+    deps.store.audit({ ...at, kind: "write_blocked", detail: { actionId: row.id, action: row.action, why } });
+  };
+
+  if (!deps.store.claimAction(row.id)) return;
+  const parsed = ActionSchema.safeParse(row.action);
+  if (!engagement || !parsed.success) return block("The action is not valid any more.");
+  if (!onlyTextEdited(row)) return block("Only the text of an action may be edited.");
+
+  const d = recheck(deps, card, deps.store.getAnalysis(card.id)?.pmChoice as PmChoice | null);
+  const stillAllowed =
+    by === "automatic"
+      ? d?.automatic.some((a) => same(a, row.original))
+      : d?.approval.some((i) => same(i.action, row.original));
+  if (!stillAllowed) return block("The rules no longer allow this action, so it did not run.");
+
+  const ctx: ExecContext = {
+    engagement,
+    message: { channel: card.channel, ts: card.messageTs, threadTs: card.threadTs, permalink: card.permalink },
+    linear: deps.linear,
+    slack: slackWriter(deps),
+    addFollowUp: (f) => deps.store.addFollowUp({ cardId: card.id, ...f }),
+  };
+  const r = await execute(parsed.data, ctx);
+  deps.store.finishAction(row.id, r.ok ? "done" : "failed", r.ok ? r.detail : r.error);
+  deps.store.audit({ ...at, kind: "write", detail: { actionId: row.id, by, action: parsed.data, ok: r.ok, result: r.ok ? r.detail : r.error } });
+  deps.log(r.ok ? "action done" : "action failed", { cardId: card.id, type: parsed.data.type, by, result: r.ok ? r.detail : r.error });
+}
+
 export type ActionKind = "approve" | "edit" | "reject";
+export type ClickResult = "done" | "denied" | "unknown_card" | "already_decided";
 
 /** Button clicks. Only the engagement's PM may use a card; every click is logged, allowed or not. */
-export async function handleCardAction(
-  deps: Deps,
-  a: { cardId: number; kind: ActionKind; userId: string; triggerId?: string },
-): Promise<"done" | "denied" | "unknown_card" | "already_decided"> {
+export async function handleCardAction(deps: Deps, a: { cardId: number; kind: ActionKind; userId: string; triggerId?: string }): Promise<ClickResult> {
   const card = deps.store.getCard(a.cardId);
   if (!card) {
     deps.log("click on unknown card", { cardId: a.cardId, userId: a.userId });
@@ -172,76 +385,150 @@ export async function handleCardAction(
   deps.store.logAction({ cardId: card.id, userId: a.userId, action: a.kind, allowed, detail: allowed ? null : "not the PM" });
   deps.log("button clicked", { cardId: card.id, action: a.kind, userId: a.userId, allowed });
   if (!allowed) return "denied";
-
   if (card.status !== "open") return "already_decided";
 
   if (a.kind === "edit") {
-    if (a.triggerId) await deps.slack.openView(a.triggerId, editModal(card));
+    const view = buildView(deps, card.id);
+    if (a.triggerId && view) await deps.slack.openView(a.triggerId, editModal(view));
     return "done";
   }
 
-  deps.store.setStatus(card.id, a.kind === "approve" ? "approved" : "rejected");
+  if (a.kind === "reject") {
+    if (!deps.store.decideCard(card.id, "rejected")) return "already_decided";
+    deps.store.skipPendingActions(card.id, "Rejected by the PM.");
+    deps.store.audit({ channel: card.channel, messageTs: card.messageTs, cardId: card.id, kind: "rejected", detail: { by: a.userId } });
+    await refreshCard(deps, card.id);
+    return "done";
+  }
+
+  // Approve: claim the card first, so a double click cannot run anything twice.
+  if (!deps.store.decideCard(card.id, "approved")) return "already_decided";
+  deps.store.audit({ channel: card.channel, messageTs: card.messageTs, cardId: card.id, kind: "approved", detail: { by: a.userId } });
+  const rows = deps.store.cardActions(card.id).filter((r) => r.bucket !== "automatic");
+  for (const r of rows.filter((r) => r.status === "proposed" && !r.included)) deps.store.finishAction(r.id, "skipped", "Left out by the PM.");
+  for (const r of rows.filter((r) => r.status === "waiting")) deps.store.finishAction(r.id, "skipped", "No task was chosen.");
+  await refreshCard(deps, card.id);
+  for (const r of rows.filter((r) => r.status === "proposed" && r.included)) await runAction(deps, card, r, "pm");
   await refreshCard(deps, card.id);
   return "done";
 }
 
-/** The Edit modal's Save. Updates the draft on the card and logs the change. */
+export type EditResult = { status: ClickResult } | { status: "invalid"; errors: Record<string, string> };
+
+/**
+ * The Edit modal's Save: new text for the proposed actions, and which of them to run. Invalid input
+ * returns errors for Slack to show next to the field; nothing is saved then.
+ */
 export async function handleEditSubmit(
   deps: Deps,
-  a: { cardId: number; userId: string; value: string },
-): Promise<"done" | "denied" | "unknown_card" | "already_decided"> {
+  a: { cardId: number; userId: string; values: Record<string, string>; included: string[] | null },
+  opts: { refresh?: boolean } = {},
+): Promise<EditResult> {
   const card = deps.store.getCard(a.cardId);
-  if (!card) return "unknown_card";
+  if (!card) return { status: "unknown_card" };
   const allowed = a.userId === card.pmUserId;
+  if (!allowed) {
+    deps.store.logAction({ cardId: card.id, userId: a.userId, action: "edit_saved", allowed, detail: "not the PM" });
+    return { status: "denied" };
+  }
+  if (card.status !== "open") return { status: "already_decided" };
+
+  const rows = deps.store.cardActions(card.id).filter((r) => r.bucket === "approval" && r.status === "proposed");
+  const errors: Record<string, string> = {};
+  const updates: { row: CardAction; action: Action; included: boolean }[] = [];
+  for (const row of rows) {
+    const next: Record<string, unknown> = { ...(row.action as Record<string, unknown>) };
+    for (const f of EDITABLE[(row.action as Action).type] ?? []) {
+      const v = a.values[fieldBlockId(row.id, f.key)];
+      if (v !== undefined) next[f.key] = v.trim();
+    }
+    const parsed = ActionSchema.safeParse(next);
+    if (!parsed.success) {
+      for (const issue of parsed.error.issues) {
+        const key = String(issue.path[0] ?? "");
+        errors[fieldBlockId(row.id, key)] = issue.message;
+      }
+      continue;
+    }
+    updates.push({ row, action: parsed.data, included: a.included === null ? row.included : a.included.includes(String(row.id)) });
+  }
+  if (Object.keys(errors).length) return { status: "invalid", errors };
+
+  const changes = updates.filter((u) => !same(u.action, u.row.action) || u.included !== u.row.included);
+  for (const u of updates) deps.store.editAction(u.row.id, u.action, u.included);
   deps.store.logAction({
     cardId: card.id,
     userId: a.userId,
     action: "edit_saved",
     allowed,
-    detail: allowed ? a.value : "not the PM",
+    detail: JSON.stringify(changes.map((c) => ({ actionId: c.row.id, included: c.included, action: c.action }))),
   });
-  deps.log("edit saved", { cardId: card.id, userId: a.userId, allowed });
+  deps.store.audit({ channel: card.channel, messageTs: card.messageTs, cardId: card.id, kind: "edited", detail: { by: a.userId, changes: changes.length } });
+  deps.log("edit saved", { cardId: card.id, changes: changes.length });
+  if (opts.refresh !== false) await refreshCard(deps, card.id);
+  return { status: "done" };
+}
+
+/**
+ * The PM picks the task (rule 6) or the owner (rule 4). The policy runs again with the choice and the
+ * actions that have not run are rebuilt from its decision; text edits made before the choice are dropped.
+ */
+export async function handleChoice(deps: Deps, a: { cardId: number; userId: string; kind: "task" | "owner"; value: string }): Promise<ClickResult> {
+  const card = deps.store.getCard(a.cardId);
+  if (!card) return "unknown_card";
+  const allowed = a.userId === card.pmUserId;
+  deps.store.logAction({ cardId: card.id, userId: a.userId, action: `choose_${a.kind}`, allowed, detail: allowed ? a.value : "not the PM" });
   if (!allowed) return "denied";
   if (card.status !== "open") return "already_decided";
 
-  deps.store.setDraft(card.id, a.value.trim());
+  const an = deps.store.getAnalysis(card.id);
+  if (!an || an.kind !== "proposal") return "unknown_card";
+  const choice: PmChoice = { ...((an.pmChoice as PmChoice | null) ?? {}), [a.kind]: a.value };
+  const decision = recheck(deps, card, choice);
+  if (!decision) return "unknown_card";
+  deps.store.saveAnalysis({ ...an, decision, pmChoice: choice });
+  // Automatic actions never come back from a choice: with candidates present nothing is automatic (rule 6).
+  deps.store.replacePendingActions(card.id, rowsFor(decision).filter((r) => r.bucket !== "automatic"));
+  deps.store.audit({ channel: card.channel, messageTs: card.messageTs, cardId: card.id, kind: "pm_choice", detail: { choice, decision } });
   await refreshCard(deps, card.id);
   return "done";
 }
 
-/** The message-shortcut path: the PM asks for a card on a message the app did not pick up. */
+/** The message-shortcut path: the PM asks the assistant to handle a message it did not pick up. */
 export async function handleShortcut(
   deps: Deps,
   a: { userId: string; channel: string; messageTs: string; threadTs?: string; author?: string; text: string },
-): Promise<"created" | "exists" | "not_configured" | "not_pm"> {
+): Promise<"created" | "handled" | "exists" | "not_configured" | "not_pm"> {
   const engagement = engagementFor(deps.config, a.channel);
   const tell = (text: string) => deps.slack.postEphemeral({ channel: a.channel, user: a.userId, text }).catch(() => {});
 
   if (!engagement) {
-    await tell("This channel is not in the assistant's config, so it cannot make a card.");
+    await tell("This channel is not in the assistant's config, so it cannot handle the message.");
     return "not_configured";
   }
   if (a.userId !== engagement.pm_slack_user_id) {
     await tell("Only the project manager for this engagement can send messages to the assistant.");
     return "not_pm";
   }
-  const card = await createCard(deps, engagement, {
+  if (deps.store.cardForMessage(a.channel, a.messageTs)) {
+    await tell("That message already has a card in your DMs with the assistant.");
+    return "exists";
+  }
+  await tell("Working on it. The card will arrive in your DMs with the assistant.");
+  const r = await handleMessage(deps, engagement, {
     source: "shortcut",
     channel: a.channel,
     messageTs: a.messageTs,
     threadTs: a.threadTs ?? null,
     author: a.author ?? null,
+    userId: a.author ?? null,
     text: a.text,
   });
-  if (!card) {
-    await tell("That message already has a card in your DMs with the assistant.");
+  if (r.route === "exists") {
+    await tell("That message was already handled.");
     return "exists";
   }
-  return "created";
-}
-
-async function refreshCard(deps: Deps, cardId: number): Promise<void> {
-  const card = deps.store.getCard(cardId);
-  if (!card?.dmChannel || !card.dmTs) return;
-  await deps.slack.updateMessage({ channel: card.dmChannel, ts: card.dmTs, ...renderCard(card) });
+  if (r.route === "silent") await tell("The assistant found this already answered, so there is nothing to approve.");
+  if (r.route === "incident") await tell("The assistant treated this as a possible incident and alerted the responder.");
+  return r.card ? "created" : "handled";
 }

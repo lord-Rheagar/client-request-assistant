@@ -1,12 +1,16 @@
 import bolt from "@slack/bolt";
 import type { Config } from "../config/config.ts";
+import type { LinearWriter } from "../executor/linear.ts";
 import type { Store } from "../store/store.ts";
 import {
   ACTION_APPROVE,
+  ACTION_CHOOSE_OWNER,
+  ACTION_CHOOSE_TASK,
   ACTION_EDIT,
   ACTION_REJECT,
-  EDIT_BLOCK,
-  EDIT_INPUT,
+  FIELD_INPUT,
+  INCLUDE_BLOCK,
+  INCLUDE_INPUT,
   MODAL_EDIT,
   SHORTCUT_ID,
   type SlackBlock,
@@ -14,12 +18,15 @@ import {
 import {
   acceptEvent,
   type ActionKind,
+  type AgentRunner,
   type Deps,
   handleCardAction,
+  handleChoice,
   handleEditSubmit,
   handleShortcut,
   type MessageEventPayload,
   processEvent,
+  refreshCard,
   type SlackApi,
 } from "./handlers.ts";
 import { KeyedQueue } from "./queue.ts";
@@ -34,7 +41,14 @@ export interface RunningApp {
 function slackApi(client: InstanceType<typeof App>["client"]): SlackApi {
   return {
     async postMessage(a) {
-      const r = await client.chat.postMessage({ channel: a.channel, text: a.text, blocks: a.blocks as never });
+      const r = await client.chat.postMessage({
+        channel: a.channel,
+        text: a.text,
+        ...(a.blocks ? { blocks: a.blocks as never } : {}),
+        ...(a.threadTs ? { thread_ts: a.threadTs } : {}),
+        unfurl_links: false,
+        unfurl_media: false,
+      });
       if (!r.channel || !r.ts) throw new Error("Slack did not return a channel and ts for the posted message");
       return { channel: r.channel, ts: r.ts };
     },
@@ -66,6 +80,8 @@ export async function startSlackApp(opts: {
   config: Config;
   store: Store;
   log: Deps["log"];
+  agent: AgentRunner;
+  linear: LinearWriter;
   acceptSyntheticPersonas?: boolean;
 }): Promise<RunningApp> {
   const app = new App({
@@ -84,7 +100,10 @@ export async function startSlackApp(opts: {
     store: opts.store,
     slack: slackApi(app.client),
     config: opts.config,
+    agent: opts.agent,
+    linear: opts.linear,
     botUserId: auth.user_id,
+    slackTeamUrl: auth.url,
     acceptSyntheticPersonas: opts.acceptSyntheticPersonas,
     ownBotId: auth.bot_id,
     ownAppId,
@@ -111,22 +130,47 @@ export async function startSlackApp(opts: {
     });
   }
 
+  for (const [actionId, kind] of [[ACTION_CHOOSE_TASK, "task"], [ACTION_CHOOSE_OWNER, "owner"]] as const) {
+    app.action(actionId, async ({ ack, body, action }) => {
+      await ack();
+      const value = (action as { selected_option?: { value?: string } }).selected_option?.value ?? "";
+      const [cardId, choice] = [Number(value.split("|")[0]), value.split("|").slice(1).join("|")];
+      await handleChoice(deps, { cardId, userId: body.user.id, kind, value: choice });
+    });
+  }
+
+  // The modal's answer must reach Slack within 3 seconds, so validation runs first and the card update after.
   app.view(MODAL_EDIT, async ({ ack, body, view }) => {
+    const values: Record<string, string> = {};
+    let included: string[] | null = null;
+    for (const [blockId, inputs] of Object.entries(view.state.values)) {
+      if (blockId === INCLUDE_BLOCK) {
+        included = ((inputs[INCLUDE_INPUT] as { selected_options?: { value: string }[] })?.selected_options ?? []).map((o) => o.value);
+      } else {
+        const v = (inputs[FIELD_INPUT] as { value?: string | null })?.value;
+        if (typeof v === "string") values[blockId] = v;
+      }
+    }
+    const cardId = Number(view.private_metadata);
+    const r = await handleEditSubmit(deps, { cardId, userId: body.user.id, values, included }, { refresh: false });
+    if (r.status === "invalid") return void (await ack({ response_action: "errors", errors: r.errors }));
     await ack();
-    const value = view.state.values[EDIT_BLOCK]?.[EDIT_INPUT]?.value ?? "";
-    await handleEditSubmit(deps, { cardId: Number(view.private_metadata), userId: body.user.id, value });
+    if (r.status === "done") await refreshCard(deps, cardId);
   });
 
   app.shortcut(SHORTCUT_ID, async ({ ack, shortcut }) => {
     await ack();
     if (shortcut.type !== "message_action") return;
-    await handleShortcut(deps, {
-      userId: shortcut.user.id,
-      channel: shortcut.channel.id,
-      messageTs: shortcut.message.ts,
-      threadTs: shortcut.message.thread_ts,
-      author: shortcut.message.user,
-      text: shortcut.message.text ?? "",
+    const key = `${shortcut.channel.id}:${shortcut.message.thread_ts ?? shortcut.message.ts}`;
+    void queue.enqueue(key, async () => {
+      await handleShortcut(deps, {
+        userId: shortcut.user.id,
+        channel: shortcut.channel.id,
+        messageTs: shortcut.message.ts,
+        threadTs: shortcut.message.thread_ts,
+        author: shortcut.message.user,
+        text: shortcut.message.text ?? "",
+      });
     });
   });
 
