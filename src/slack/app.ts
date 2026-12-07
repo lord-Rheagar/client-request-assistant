@@ -198,13 +198,17 @@ export async function startSlackApp(opts: {
   });
 
   // Socket Mode state for the heartbeat: Bolt reconnects by itself, the PM is told if it stays down.
-  const socket: SocketState = { connected: false, disconnectedSince: null };
+  // Only the socket client's own events set this; nothing assumes the connection is up.
   const sm = (app as unknown as { receiver?: { client?: { on(e: string, f: () => void): void } } }).receiver?.client;
+  if (!sm) opts.log("cannot observe Socket Mode: the heartbeat will report it as not working");
+  const socket: SocketState | null = sm ? { connected: false, disconnectedSince: null } : null;
   sm?.on("connected", () => {
+    if (!socket) return;
     socket.connected = true;
     socket.disconnectedSince = null;
   });
   sm?.on("disconnected", () => {
+    if (!socket) return;
     if (socket.connected || !socket.disconnectedSince) socket.disconnectedSince = new Date();
     socket.connected = false;
     opts.log("socket mode disconnected");
@@ -217,22 +221,24 @@ export async function startSlackApp(opts: {
   }
 
   await app.start();
-  socket.connected = true;
   opts.log("connected to Slack", { botUserId: auth.user_id, workspace: auth.team });
 
   backfillRequests(deps);
   // Timers: one reminder pass and one heartbeat at a time, never overlapping.
-  let busy = false;
-  const guarded = (name: string, f: () => Promise<unknown>) => async () => {
-    if (busy) return;
-    busy = true;
-    try {
-      await f();
-    } catch (e) {
-      opts.log(`${name} crashed`, { error: String(e) });
-    } finally {
-      busy = false;
-    }
+  // Each task has its own lock: it never overlaps itself, and a slow reminder pass cannot skip a heartbeat.
+  const guarded = (name: string, f: () => Promise<unknown>) => {
+    let busy = false;
+    return async () => {
+      if (busy) return opts.log(`${name} skipped: previous run still busy`);
+      busy = true;
+      try {
+        await f();
+      } catch (e) {
+        opts.log(`${name} crashed`, { error: String(e) });
+      } finally {
+        busy = false;
+      }
+    };
   };
   const remind = guarded("reminders", () => sendDueReminders(deps));
   const beat = guarded("heartbeat", () => heartbeat(deps, checks));

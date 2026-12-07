@@ -46,7 +46,8 @@ export interface CardView {
  * so a client's message cannot make the card ping anyone, and cut to a safe length.
  */
 export function quoteMessage(text: string, max = MAX_QUOTE): string {
-  const flat = text.replace(/<!(channel|here|everyone)(\|[^>]*)?>/g, "@$1");
+  // Broadcasts become plain words; any other <...> (links, mentions) is shown as text, not rendered.
+  const flat = text.replace(/<!(channel|here|everyone)(\|[^>]*)?>/g, "@$1").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const cut = flat.length > max ? `${flat.slice(0, max)}… (cut)` : flat;
   return cut
     .split("\n")
@@ -56,7 +57,7 @@ export function quoteMessage(text: string, max = MAX_QUOTE): string {
 
 const clip = (s: string) => (s.length > MAX_SECTION ? `${s.slice(0, MAX_SECTION)}… (cut)` : s);
 /** Model text shown on the card: no broadcast pings, no mrkdwn links or mentions it could inject. */
-const safe = (s: string) => s.replace(/<!(channel|here|everyone)(\|[^>]*)?>/g, "@$1").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+export const safe = (s: string) => s.replace(/<!(channel|here|everyone)(\|[^>]*)?>/g, "@$1").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const section = (text: string): SlackBlock => ({ type: "section", text: { type: "mrkdwn", text: clip(text) } });
 const context = (text: string): SlackBlock => ({ type: "context", elements: [{ type: "mrkdwn", text: clip(text) }] });
 

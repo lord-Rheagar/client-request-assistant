@@ -1,6 +1,6 @@
 import { type Http, request } from "../seed/http.ts";
 import type { Deps } from "../slack/handlers.ts";
-import { closeRequestButton, quoteMessage, type SlackBlock } from "../slack/cards.ts";
+import { closeRequestButton, quoteMessage, safe, type SlackBlock } from "../slack/cards.ts";
 import { publishHomes } from "../slack/home.ts";
 
 /**
@@ -47,11 +47,11 @@ export async function sendDueReminders(deps: Deps, now: Date = new Date()): Prom
       .filter((e) => e.kind === "write" && (e.detail as { ok: boolean }).ok)
       .at(-1);
     const lines = [
-      `:alarm_clock: *Follow-up due ${f.dueDate}*${f.issue ? ` (${f.issue})` : ""}`,
+      `:alarm_clock: *Follow-up due ${f.dueDate}*${f.issue ? ` (${safe(f.issue)})` : ""}`,
       quoteMessage(f.what, 1500),
-      req ? `Request #${req.id}${req.issue ? ` · ${req.issue}` : ""}${req.summary ? `: ${req.summary.slice(0, 300)}` : ""}` : null,
-      last ? `*Last message in the thread* (${last.author ? (/^[UW][A-Z0-9]{6,}$/.test(last.author) ? `<@${last.author}>` : last.author) : "someone"}):\n${quoteMessage(last.text, 500)}` : null,
-      lastAction ? `*Last action:* ${(lastAction.detail as { result: string }).result} (${lastAction.at.slice(0, 16).replace("T", " ")} UTC)` : null,
+      req ? `Request #${req.id}${req.issue ? ` · ${safe(req.issue)}` : ""}${req.summary ? `: ${safe(req.summary.slice(0, 300))}` : ""}` : null,
+      last ? `*Last message in the thread* (${last.author ? (/^[UW][A-Z0-9]{6,}$/.test(last.author) ? `<@${last.author}>` : safe(last.author)) : "someone"}):\n${quoteMessage(last.text, 500)}` : null,
+      lastAction ? `*Last action:* ${safe(String((lastAction.detail as { result: string }).result))} (${lastAction.at.slice(0, 16).replace("T", " ")} UTC)` : null,
       card.permalink ? `<${card.permalink}|Open the client thread>` : null,
     ].filter(Boolean);
     const blocks: SlackBlock[] = [{ type: "section", text: { type: "mrkdwn", text: lines.join("\n").slice(0, 2900) } }];
@@ -94,11 +94,14 @@ export interface SocketState {
 /** How long Socket Mode may be down before the PM is told; Bolt reconnects by itself after short drops. */
 export const SOCKET_GRACE_MS = 2 * 60_000;
 
-export function socketCheck(state: SocketState, graceMs = SOCKET_GRACE_MS): HealthCheck {
+export function socketCheck(state: SocketState | null, graceMs = SOCKET_GRACE_MS): HealthCheck {
   return {
     service: "Slack events (Socket Mode)",
     async run(now) {
-      if (state.connected || !state.disconnectedSince) return;
+      // Fail closed: if the app cannot watch the connection, say so instead of reporting it healthy.
+      if (!state) throw new Error("the app cannot observe the Socket Mode connection");
+      if (state.connected) return;
+      if (!state.disconnectedSince) throw new Error("never connected");
       const down = now.getTime() - state.disconnectedSince.getTime();
       if (down > graceMs) throw new Error(`disconnected for ${Math.round(down / 60_000)} minutes`);
     },
@@ -189,7 +192,7 @@ export async function heartbeat(deps: Deps, checks: HealthCheck[], now: Date = n
       let didAlert = prev ? !prev.ok && prev.alerted : false;
       if (!didAlert) {
         didAlert = await dm(
-          `:warning: *${r.service}* is not working (${r.error}). The assistant may miss client messages or fail to act on them: check the client channel by hand until you get the all-clear.`,
+          `:warning: *${r.service}* is not working (${safe(r.error)}). The assistant may miss client messages or fail to act on them: check the client channel by hand until you get the all-clear.`,
         );
         if (didAlert) alerted.push(r.service);
         deps.store.audit({ kind: "heartbeat_alert", detail: { service: r.service, error: r.error, delivered: didAlert } });

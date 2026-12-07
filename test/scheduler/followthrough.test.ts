@@ -161,6 +161,17 @@ describe("reminders", () => {
     assert.equal(store.followUps()[0]!.status, "cancelled");
   });
 
+  it("show links and mentions from the client or the model as text, never as live links", async () => {
+    const t = setup([{ ...FOLLOW_UP("2027-01-14"), summary: "See <https://evil.example|your invoice> now" }]);
+    const { card } = await t.say(ROOT, "Click <https://evil.example|here> <@U0SOMEONE1>");
+    await handleCardAction(t.deps, { cardId: card!.id, kind: "approve", userId: ID.pm });
+    await sendDueReminders(t.deps, at("2027-01-14", 9));
+    const body = JSON.stringify(t.slack.dms().at(-1)!.blocks);
+    assert.doesNotMatch(body, /<https:\/\/evil/);
+    assert.match(body, /&lt;https:\/\/evil\.example\|your invoice&gt;/);
+    assert.match(body, /&lt;@U0SOMEONE1&gt;/);
+  });
+
   it("uses the machine's local date", () => {
     assert.equal(localDay(new Date(2027, 0, 5, 23, 59)), "2027-01-05");
   });
@@ -256,6 +267,11 @@ describe("heartbeat", () => {
     assert.equal(store.getHealth("Slack")!.alerted, false);
     slack.down = false;
     assert.deepEqual((await heartbeat(deps, checks)).alerted, ["Slack"]);
+  });
+
+  it("Socket Mode the app cannot observe counts as down (fail closed)", async () => {
+    await assert.rejects(socketCheck(null).run(new Date()), /cannot observe/);
+    await assert.rejects(socketCheck({ connected: false, disconnectedSince: null }).run(new Date()), /never connected/);
   });
 
   it("Socket Mode counts as down only after the grace period", async () => {
