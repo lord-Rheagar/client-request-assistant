@@ -11,7 +11,7 @@ project manager's approval.
 
 ## Status
 
-Built in phases. Phases 0 to 7 exist so far.
+Built in phases 0 to 8.
 
 | Phase | Work | State |
 | --- | --- | --- |
@@ -23,7 +23,7 @@ Built in phases. Phases 0 to 7 exist so far.
 | 5 | Approval card and executor | Done; full loop run in live Slack |
 | 6 | Reminders, App Home, heartbeat | Done; reminder and heartbeat DMs fired live |
 | 7 | Scenario tests | Done; all seven passed three rounds in a row (see below) |
-| 8 | Publish | Not started |
+| 8 | Publish | Pushed to GitHub; the setup guide has not yet been checked by a second person on a clean machine |
 
 **Tested model:** `deepseek/deepseek-v4.1-flash-1017` on OpenRouter passed all seven scenario tests three
 rounds in a row on 2026-12-07 (21 of 21 runs; 0 missed requests, 0 duplicate tasks, 0 unsupported
@@ -36,7 +36,7 @@ Use only models your organisation permits, and review OpenRouter's privacy and p
 (for example, excluding providers that retain or train on prompts). Nothing from Linear or Notion is sent
 unless a tool returned it for the current message.
 
-## Setup so far
+## Setup
 
 You need Node 20.12 or later, and your own throwaway Slack, Linear and Notion workspaces plus an
 OpenRouter key. Each person creates their own Slack app: two processes on one app in Socket Mode would
@@ -53,6 +53,10 @@ npm run check-setup
 (OpenRouter key and tool-calling support for your model, Slack tokens, channel and people, Linear team and
 workflow states, Notion page access). It exits 1 if anything needs fixing. `npm run check-setup:offline`
 checks the files only.
+
+On Windows, stopping a terminal or background task that ran `npm start` can leave its `node` process
+running. Two running copies split Slack events between them, so check for old copies
+(`Get-CimInstance Win32_Process -Filter "Name='node.exe'"`) and stop them before starting again.
 
 Synthetic workspaces: `npm run seed-demo`, `npm run verify-demo`, `npm run reset-demo`. Setup is in
 [docs/synthetic-workspaces.md](docs/synthetic-workspaces.md).
