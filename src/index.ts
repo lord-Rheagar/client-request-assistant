@@ -8,6 +8,7 @@ import { loadConfig } from "./config/config.ts";
 import { checkEnv, loadDotEnv } from "./config/env.ts";
 import { isFailure } from "./config/types.ts";
 import { linearWriter } from "./executor/linear.ts";
+import { serviceChecks } from "./scheduler/scheduler.ts";
 import { realHttp } from "./seed/http.ts";
 import { formatReport } from "./setup/report.ts";
 import { startSlackApp } from "./slack/app.ts";
@@ -49,6 +50,14 @@ const running = await startSlackApp({
     log,
   }),
   linear: linearWriter(realHttp, env.LINEAR_API_KEY!),
+  healthChecks: serviceChecks(realHttp, {
+    slackBotToken: env.SLACK_BOT_TOKEN!,
+    linearApiKey: env.LINEAR_API_KEY!,
+    notionToken: env.NOTION_TOKEN!,
+    openRouterKey: env.OPENROUTER_API_KEY!,
+  }),
+  reminderEverySeconds: Number(process.env.REMINDER_CHECK_SECONDS) || 60,
+  heartbeatEveryMinutes: Number(process.env.HEARTBEAT_MINUTES) || 5,
   acceptSyntheticPersonas: process.env.DEMO_PERSONAS === "1",
 });
 

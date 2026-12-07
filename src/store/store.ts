@@ -95,6 +95,55 @@ export interface FollowUp {
   status: string;
 }
 
+/** One client request: a thread in the client channel, and everything handled in it (build plan 6). */
+export interface RequestRecord {
+  id: number;
+  engagement: string;
+  channel: string;
+  rootTs: string;
+  /** open: needs follow-through. resolved: answered already, nothing to do. closed: the PM closed it. */
+  status: "open" | "resolved" | "closed";
+  issue: string | null;
+  summary: string | null;
+  permalink: string | null;
+  createdAt: string;
+  updatedAt: string;
+  closedAt: string | null;
+  closedBy: string | null;
+}
+
+export interface RequestMessage {
+  requestId: number;
+  messageTs: string;
+  author: string | null;
+  text: string;
+  at: string;
+}
+
+export interface HealthState {
+  service: string;
+  ok: boolean;
+  since: string;
+  detail: string | null;
+  alerted: boolean;
+  checkedAt: string;
+}
+
+const toRequest = (r: CardRow): RequestRecord => ({
+  id: r.id as number,
+  engagement: r.engagement as string,
+  channel: r.channel as string,
+  rootTs: r.root_ts as string,
+  status: r.status as RequestRecord["status"],
+  issue: (r.issue as string | null) ?? null,
+  summary: (r.summary as string | null) ?? null,
+  permalink: (r.permalink as string | null) ?? null,
+  createdAt: r.created_at as string,
+  updatedAt: r.updated_at as string,
+  closedAt: (r.closed_at as string | null) ?? null,
+  closedBy: (r.closed_by as string | null) ?? null,
+});
+
 const toAction = (r: CardRow): CardAction => ({
   id: r.id as number,
   cardId: r.card_id as number,
@@ -177,6 +226,41 @@ CREATE TABLE IF NOT EXISTS follow_ups (
   issue       TEXT,
   status      TEXT NOT NULL DEFAULT 'open',
   created_at  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS requests (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  engagement  TEXT NOT NULL,
+  channel     TEXT NOT NULL,
+  root_ts     TEXT NOT NULL,
+  status      TEXT NOT NULL DEFAULT 'open',
+  issue       TEXT,
+  summary     TEXT,
+  permalink   TEXT,
+  created_at  TEXT NOT NULL,
+  updated_at  TEXT NOT NULL,
+  closed_at   TEXT,
+  closed_by   TEXT,
+  UNIQUE (channel, root_ts)
+);
+CREATE TABLE IF NOT EXISTS request_messages (
+  request_id  INTEGER NOT NULL,
+  message_ts  TEXT NOT NULL,
+  author      TEXT,
+  text        TEXT NOT NULL,
+  at          TEXT NOT NULL,
+  PRIMARY KEY (request_id, message_ts)
+);
+CREATE TABLE IF NOT EXISTS card_requests (
+  card_id     INTEGER PRIMARY KEY,
+  request_id  INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS health (
+  service     TEXT PRIMARY KEY,
+  ok          INTEGER NOT NULL,
+  since       TEXT NOT NULL,
+  detail      TEXT,
+  alerted     INTEGER NOT NULL DEFAULT 0,
+  checked_at  TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS card_log (
   id        INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -466,5 +550,130 @@ export class Store {
       detail: JSON.parse(r.detail as string),
       at: r.at as string,
     }));
+  }
+
+  // ---------------------------------------------------------------- requests
+
+  /**
+   * The request for a thread: found by its first message, created when new. Returns whether it was created.
+   * A closed or resolved request that gets a new message in its thread opens again.
+   */
+  requestForThread(r: { engagement: string; channel: string; rootTs: string; permalink: string | null }): { request: RequestRecord; created: boolean } {
+    const now = this.now();
+    const ins = this.db
+      .prepare(`INSERT OR IGNORE INTO requests (engagement, channel, root_ts, permalink, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`)
+      .run(r.engagement, r.channel, r.rootTs, r.permalink, now, now);
+    const row = this.db.prepare(`SELECT * FROM requests WHERE channel = ? AND root_ts = ?`).get(r.channel, r.rootTs) as CardRow;
+    return { request: toRequest(row), created: ins.changes === 1 };
+  }
+
+  getRequest(id: number): RequestRecord | null {
+    const r = this.db.prepare(`SELECT * FROM requests WHERE id = ?`).get(id) as CardRow | undefined;
+    return r ? toRequest(r) : null;
+  }
+
+  requests(filter: { status?: RequestRecord["status"]; engagement?: string } = {}): RequestRecord[] {
+    const rows = this.db.prepare(`SELECT * FROM requests ORDER BY updated_at DESC, id DESC`).all() as CardRow[];
+    return rows
+      .map(toRequest)
+      .filter((r) => (!filter.status || r.status === filter.status) && (!filter.engagement || r.engagement === filter.engagement));
+  }
+
+  /** Attaches a message to a request (idempotent) and marks the request updated. */
+  addRequestMessage(m: { requestId: number; messageTs: string; author: string | null; text: string }): void {
+    const now = this.now();
+    this.db
+      .prepare(`INSERT OR IGNORE INTO request_messages (request_id, message_ts, author, text, at) VALUES (?, ?, ?, ?, ?)`)
+      .run(m.requestId, m.messageTs, m.author, m.text, now);
+    this.db.prepare(`UPDATE requests SET updated_at = ? WHERE id = ?`).run(now, m.requestId);
+  }
+
+  requestMessages(requestId: number): RequestMessage[] {
+    return (this.db.prepare(`SELECT * FROM request_messages WHERE request_id = ? ORDER BY message_ts`).all(requestId) as CardRow[]).map((r) => ({
+      requestId: r.request_id as number,
+      messageTs: r.message_ts as string,
+      author: (r.author as string | null) ?? null,
+      text: r.text as string,
+      at: r.at as string,
+    }));
+  }
+
+  updateRequest(id: number, p: { status?: RequestRecord["status"]; issue?: string | null; summary?: string | null }): void {
+    const cur = this.getRequest(id);
+    if (!cur) return;
+    this.db
+      .prepare(`UPDATE requests SET status = ?, issue = ?, summary = ?, updated_at = ? WHERE id = ?`)
+      .run(p.status ?? cur.status, p.issue !== undefined ? p.issue : cur.issue, p.summary !== undefined ? p.summary : cur.summary, this.now(), id);
+  }
+
+  /** Closes an open request; its open follow-ups are cancelled. False when it was not open. */
+  closeRequest(id: number, by: string): boolean {
+    const now = this.now();
+    let closed = false;
+    this.db.transaction(() => {
+      closed =
+        this.db.prepare(`UPDATE requests SET status = 'closed', closed_at = ?, closed_by = ?, updated_at = ? WHERE id = ? AND status = 'open'`).run(now, by, now, id)
+          .changes === 1;
+      if (closed) {
+        this.db
+          .prepare(`UPDATE follow_ups SET status = 'cancelled' WHERE status = 'open' AND card_id IN (SELECT card_id FROM card_requests WHERE request_id = ?)`)
+          .run(id);
+      }
+    })();
+    return closed;
+  }
+
+  linkCardToRequest(cardId: number, requestId: number): void {
+    this.db.prepare(`INSERT OR REPLACE INTO card_requests (card_id, request_id) VALUES (?, ?)`).run(cardId, requestId);
+  }
+
+  requestForCard(cardId: number): RequestRecord | null {
+    const r = this.db.prepare(`SELECT request_id FROM card_requests WHERE card_id = ?`).get(cardId) as { request_id: number } | undefined;
+    return r ? this.getRequest(r.request_id) : null;
+  }
+
+  cardsForRequest(requestId: number): Card[] {
+    const ids = this.db.prepare(`SELECT card_id FROM card_requests WHERE request_id = ? ORDER BY card_id`).all(requestId) as { card_id: number }[];
+    return ids.map((i) => this.getCard(i.card_id)).filter((c): c is Card => c !== null);
+  }
+
+  cardIds(): number[] {
+    return (this.db.prepare(`SELECT id FROM cards ORDER BY id`).all() as { id: number }[]).map((r) => r.id);
+  }
+
+  openCards(): Card[] {
+    return (this.db.prepare(`SELECT * FROM cards WHERE status = 'open' ORDER BY id DESC`).all() as CardRow[]).map(toCard);
+  }
+
+  // ---------------------------------------------------------------- follow-up state
+
+  /** Moves a follow-up out of 'open' (reminded or cancelled). False when it was not open, so a reminder goes once. */
+  settleFollowUp(id: number, status: "reminded" | "cancelled"): boolean {
+    return this.db.prepare(`UPDATE follow_ups SET status = ? WHERE id = ? AND status = 'open'`).run(status, id).changes === 1;
+  }
+
+  // ---------------------------------------------------------------- connection health
+
+  getHealth(service: string): HealthState | null {
+    const r = this.db.prepare(`SELECT * FROM health WHERE service = ?`).get(service) as CardRow | undefined;
+    if (!r) return null;
+    return {
+      service,
+      ok: r.ok === 1,
+      since: r.since as string,
+      detail: (r.detail as string | null) ?? null,
+      alerted: r.alerted === 1,
+      checkedAt: r.checked_at as string,
+    };
+  }
+
+  setHealth(h: Omit<HealthState, "checkedAt">): void {
+    this.db
+      .prepare(`INSERT OR REPLACE INTO health (service, ok, since, detail, alerted, checked_at) VALUES (?, ?, ?, ?, ?, ?)`)
+      .run(h.service, h.ok ? 1 : 0, h.since, h.detail, h.alerted ? 1 : 0, this.now());
+  }
+
+  allHealth(): HealthState[] {
+    return (this.db.prepare(`SELECT service FROM health ORDER BY service`).all() as { service: string }[]).map((r) => this.getHealth(r.service)!);
   }
 }

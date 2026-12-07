@@ -19,7 +19,8 @@
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test \"test/**/*.test.ts\"",
     "demo-say": "tsx scripts/demo-say.ts",
-    "agent": "tsx scripts/agent.ts"
+    "agent": "tsx scripts/agent.ts",
+    "tick": "tsx scripts/tick.ts"
   },
   "dependencies": {
     "@slack/bolt": "^5.2.0",

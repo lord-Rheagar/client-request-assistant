@@ -7,8 +7,9 @@ import type { Config, EngagementConfig } from "../config/config.ts";
 import { PERSONA_USERNAMES } from "../demo/say.ts";
 import { alertResponders, type ExecContext, execute, type SlackWriter } from "../executor/executor.ts";
 import type { LinearWriter } from "../executor/linear.ts";
-import type { ActionBucket, ActionStatus, Card, CardAction, Store } from "../store/store.ts";
+import type { ActionBucket, ActionStatus, Card, CardAction, RequestRecord, Store } from "../store/store.ts";
 import { type CardView, EDITABLE, editModal, fieldBlockId, renderCard, type SlackBlock } from "./cards.ts";
+import { publishHomes } from "./home.ts";
 
 /** The Slack calls the handlers need. Tests pass a fake; app.ts passes the real client. */
 export interface SlackApi {
@@ -17,6 +18,8 @@ export interface SlackApi {
   postEphemeral(a: { channel: string; user: string; text: string }): Promise<void>;
   getPermalink(channel: string, ts: string): Promise<string | null>;
   openView(triggerId: string, view: Record<string, unknown>): Promise<void>;
+  /** views.publish: the App Home tab of one user. */
+  publishHome(userId: string, view: Record<string, unknown>): Promise<void>;
 }
 
 /** Runs the agent loop on one message with the engagement's read tools. app.ts wires the real one. */
@@ -158,7 +161,11 @@ export type Route = "pm_card" | "fallback_card" | "incident" | "silent" | "exist
  * The worker's job for one message (build plan section 2): run the agent, apply the rules, then
  * alert the responder, stay silent, or send the PM a card. Automatic actions run after the card is sent.
  */
-export async function handleMessage(deps: Deps, engagement: EngagementConfig, src: MessageSource): Promise<{ route: Route; card: Card | null; note: string }> {
+export async function handleMessage(
+  deps: Deps,
+  engagement: EngagementConfig,
+  src: MessageSource,
+): Promise<{ route: Route; card: Card | null; note: string; requestId?: number }> {
   const at = { channel: src.channel, messageTs: src.messageTs };
   if (deps.store.cardForMessage(src.channel, src.messageTs)) return { route: "exists", card: null, note: "card already existed" };
   if (deps.store.auditLog({ messageTs: src.messageTs }).some((e) => e.kind === "routed" && e.channel === src.channel)) {
@@ -172,14 +179,28 @@ export async function handleMessage(deps: Deps, engagement: EngagementConfig, sr
     deps.log("permalink failed", { error: String(err) });
   }
 
+  // Build plan 6: each handled message belongs to a request, one per client thread. Replies join it.
+  const rootTs = src.threadTs ?? src.messageTs;
+  let rootLink = rootTs === src.messageTs ? permalink : null;
+  if (!rootLink) rootLink = await deps.slack.getPermalink(src.channel, rootTs).catch(() => null);
+  const { request, created } = deps.store.requestForThread({ engagement: engagement.name, channel: src.channel, rootTs, permalink: rootLink });
+  deps.store.addRequestMessage({ requestId: request.id, messageTs: src.messageTs, author: src.author, text: src.text });
+  if (!created) deps.log("message joins request", { requestId: request.id, messageTs: src.messageTs });
+  const outcomeFor = async (route: Route, card: Card | null, note: string) => {
+    if (card) deps.store.linkCardToRequest(card.id, request.id);
+    await publishHomes(deps);
+    return { route, card, note, requestId: request.id };
+  };
+
   const { outcome, ledger } = await deps.agent(engagement, { ts: src.messageTs, text: src.text, userId: src.userId, permalink: permalink ?? undefined, threadTs: src.threadTs });
   deps.store.audit({ ...at, kind: "agent_run", detail: { status: outcome.status, stats: outcome.stats, ...(outcome.status === "fallback" ? { reason: outcome.reason, detail: outcome.detail } : {}) } });
 
   if (outcome.status === "fallback") {
     deps.log("agent fallback", { messageTs: src.messageTs, reason: outcome.reason });
-    const card = await sendCard(deps, engagement, src, permalink, { kind: "fallback", outcome, sources: ledger.all(), draft: outcome.text }, []);
+    const card = await sendCard(deps, engagement, src, permalink, { kind: "fallback", outcome, sources: ledger.all(), draft: outcome.text }, [], request.id);
     deps.store.audit({ ...at, cardId: card?.id, kind: "routed", detail: { route: "fallback_card" } });
-    return { route: "fallback_card", card, note: `fallback card ${card?.id} (${outcome.reason})` };
+    deps.store.updateRequest(request.id, { status: "open", summary: request.summary ?? "The agent could not process a message; check it yourself." });
+    return outcomeFor("fallback_card", card, `fallback card ${card?.id} (${outcome.reason})`);
   }
 
   const decision = evaluate({
@@ -199,22 +220,28 @@ export async function handleMessage(deps: Deps, engagement: EngagementConfig, sr
     if (sent.sent.length === 0) {
       // Nobody was alerted: the PM must know, whatever rule 7 says about other actions.
       const text = `Possible security incident, and the responder alert could not be sent (${sent.failed.map((f) => f.error).join("; ") || "no responder on the roster"}). Alert the responder yourself.`;
-      const card = await sendCard(deps, engagement, src, permalink, { kind: "fallback", outcome, sources: ledger.all(), draft: text }, []);
+      const card = await sendCard(deps, engagement, src, permalink, { kind: "fallback", outcome, sources: ledger.all(), draft: text }, [], request.id);
       deps.store.audit({ ...at, cardId: card?.id, kind: "routed", detail: { route: "fallback_card", why: "incident alert failed" } });
-      return { route: "fallback_card", card, note: "incident alert failed; PM told" };
+      deps.store.updateRequest(request.id, { status: "open", summary: "Possible incident; the responder alert failed." });
+      return outcomeFor("fallback_card", card, "incident alert failed; PM told");
     }
     deps.store.audit({ ...at, kind: "routed", detail: { route: "incident" } });
     deps.log("incident alert sent", { messageTs: src.messageTs, to: sent.sent });
-    return { route: "incident", card: null, note: `incident: responder alerted (${sent.sent.join(", ")})` };
+    deps.store.updateRequest(request.id, { status: "open", summary: "Possible incident: the responder was alerted." });
+    return outcomeFor("incident", null, `incident: responder alerted (${sent.sent.join(", ")})`);
   }
 
   if (decision.route === "silent") {
     deps.store.audit({ ...at, kind: "routed", detail: { route: "silent" } });
     deps.log("resolved, no card", { messageTs: src.messageTs });
-    return { route: "silent", card: null, note: "resolved: no DM" };
+    // A new thread that was already answered needs nothing; a reply in an open request leaves it open.
+    if (created) deps.store.updateRequest(request.id, { status: "resolved", summary: decision.summary });
+    return outcomeFor("silent", null, "resolved: no DM");
   }
 
-  const card = await sendCard(deps, engagement, src, permalink, { kind: "proposal", outcome, sources: ledger.all(), decision, draft: decision.summary }, rowsFor(decision));
+  deps.store.updateRequest(request.id, { status: "open", summary: decision.summary, issue: request.issue ?? issueOf(decision) });
+  deps.store.audit({ ...at, kind: "request", detail: { requestId: request.id, created, reopened: !created && request.status !== "open" } });
+  const card = await sendCard(deps, engagement, src, permalink, { kind: "proposal", outcome, sources: ledger.all(), decision, draft: decision.summary }, rowsFor(decision), request.id);
   if (!card) return { route: "exists", card: null, note: "card already existed" };
   deps.store.audit({ ...at, cardId: card.id, kind: "routed", detail: { route: "pm_card" } });
 
@@ -224,7 +251,13 @@ export async function handleMessage(deps: Deps, engagement: EngagementConfig, sr
     for (const row of automatic) await runAction(deps, card, row, "automatic");
     await refreshCard(deps, card.id);
   }
-  return { route: "pm_card", card: deps.store.getCard(card.id), note: `card ${card.id}` };
+  return outcomeFor("pm_card", deps.store.getCard(card.id), `card ${card.id}`);
+}
+
+/** The Linear issue a request is about: the one its actions touch, or the only candidate. */
+function issueOf(d: Decision): string | null {
+  const fromActions = [...d.approval.map((i) => i.action), ...d.automatic].map((a) => ("issue" in a && typeof a.issue === "string" ? a.issue : null)).find(Boolean);
+  return fromActions ?? (d.candidateTasks.length === 1 ? d.candidateTasks[0]!.issue : null);
 }
 
 function rowsFor(d: Decision): { bucket: ActionBucket; action: Action; flags: string[]; status: ActionStatus }[] {
@@ -243,6 +276,7 @@ async function sendCard(
   permalink: string | null,
   a: { kind: "proposal" | "fallback"; outcome: AgentOutcome; sources: SeenSource[]; decision?: Decision; draft: string },
   rows: ReturnType<typeof rowsFor>,
+  requestId?: number,
 ): Promise<Card | null> {
   const card = deps.store.insertCard({
     engagement: engagement.name,
@@ -267,6 +301,8 @@ async function sendCard(
     pmChoice: null,
   });
   deps.store.replacePendingActions(card.id, rows);
+  // Linked before the DM is sent, so the card shows its request from the start.
+  if (requestId !== undefined) deps.store.linkCardToRequest(card.id, requestId);
 
   try {
     const sent = await deps.slack.postMessage({ channel: card.pmUserId, ...renderCard(buildView(deps, card.id)!) });
@@ -290,7 +326,11 @@ export function buildView(deps: Deps, cardId: number): CardView | null {
     : an.kind === "fallback"
       ? { kind: "fallback", text: card.draft }
       : { kind: "proposal", decision: an.decision as Decision, sources: an.sources as SeenSource[] };
-  return { card, analysis, actions: deps.store.cardActions(cardId), engagement, slackTeamUrl: deps.slackTeamUrl };
+  const record = deps.store.requestForCard(cardId);
+  const request = record
+    ? { record, messages: deps.store.requestMessages(record.id).length, cards: deps.store.cardsForRequest(record.id).length }
+    : undefined;
+  return { card, analysis, actions: deps.store.cardActions(cardId), engagement, slackTeamUrl: deps.slackTeamUrl, request };
 }
 
 export async function refreshCard(deps: Deps, cardId: number): Promise<void> {
@@ -367,6 +407,9 @@ async function runAction(deps: Deps, card: Card, row: CardAction, by: "automatic
   };
   const r = await execute(parsed.data, ctx);
   deps.store.finishAction(row.id, r.ok ? "done" : "failed", r.ok ? r.detail : r.error);
+  const created = r.ok && parsed.data.type === "create_issue" ? /^Created ([A-Z][A-Z0-9]*-\d+)/.exec(r.detail)?.[1] : undefined;
+  const req = deps.store.requestForCard(card.id);
+  if (req && created && !req.issue) deps.store.updateRequest(req.id, { issue: created });
   deps.store.audit({ ...at, kind: "write", detail: { actionId: row.id, by, action: parsed.data, ok: r.ok, result: r.ok ? r.detail : r.error } });
   deps.log(r.ok ? "action done" : "action failed", { cardId: card.id, type: parsed.data.type, by, result: r.ok ? r.detail : r.error });
 }
@@ -398,6 +441,7 @@ export async function handleCardAction(deps: Deps, a: { cardId: number; kind: Ac
     deps.store.skipPendingActions(card.id, "Rejected by the PM.");
     deps.store.audit({ channel: card.channel, messageTs: card.messageTs, cardId: card.id, kind: "rejected", detail: { by: a.userId } });
     await refreshCard(deps, card.id);
+    await publishHomes(deps);
     return "done";
   }
 
@@ -410,6 +454,7 @@ export async function handleCardAction(deps: Deps, a: { cardId: number; kind: Ac
   await refreshCard(deps, card.id);
   for (const r of rows.filter((r) => r.status === "proposed" && r.included)) await runAction(deps, card, r, "pm");
   await refreshCard(deps, card.id);
+  await publishHomes(deps);
   return "done";
 }
 
@@ -490,6 +535,8 @@ export async function handleChoice(deps: Deps, a: { cardId: number; userId: stri
   // Automatic actions never come back from a choice: with candidates present nothing is automatic (rule 6).
   deps.store.replacePendingActions(card.id, rowsFor(decision).filter((r) => r.bucket !== "automatic"));
   deps.store.audit({ channel: card.channel, messageTs: card.messageTs, cardId: card.id, kind: "pm_choice", detail: { choice, decision } });
+  const req = deps.store.requestForCard(card.id);
+  if (req && a.kind === "task") deps.store.updateRequest(req.id, { issue: a.value });
   await refreshCard(deps, card.id);
   return "done";
 }
@@ -531,4 +578,39 @@ export async function handleShortcut(
   if (r.route === "silent") await tell("The assistant found this already answered, so there is nothing to approve.");
   if (r.route === "incident") await tell("The assistant treated this as a possible incident and alerted the responder.");
   return r.card ? "created" : "handled";
+}
+
+/**
+ * Close request (build plan 6): the PM closes it from a card, a reminder or App Home, after confirming the
+ * action was done and the client has the outcome. Only the engagement's PM may close it.
+ */
+export async function handleCloseRequest(deps: Deps, a: { requestId: number; userId: string }): Promise<"done" | "denied" | "unknown_request" | "not_open"> {
+  const req: RequestRecord | null = deps.store.getRequest(a.requestId);
+  if (!req) return "unknown_request";
+  const engagement = deps.config.engagements.find((e) => e.name === req.engagement);
+  const allowed = engagement?.pm_slack_user_id === a.userId;
+  deps.store.audit({ channel: req.channel, messageTs: req.rootTs, kind: "close_request", detail: { requestId: req.id, by: a.userId, allowed } });
+  if (!allowed) return "denied";
+  if (!deps.store.closeRequest(req.id, a.userId)) return "not_open";
+  deps.log("request closed", { requestId: req.id });
+  for (const c of deps.store.cardsForRequest(req.id)) await refreshCard(deps, c.id);
+  await publishHomes(deps);
+  return "done";
+}
+
+/** Cards made before requests existed (phase 5) get a request for their thread, so reminders and Home show them. */
+export function backfillRequests(deps: Deps): number {
+  let n = 0;
+  for (const id of deps.store.cardIds()) {
+    if (deps.store.requestForCard(id)) continue;
+    const card = deps.store.getCard(id)!;
+    const rootTs = card.threadTs ?? card.messageTs;
+    const { request } = deps.store.requestForThread({ engagement: card.engagement, channel: card.channel, rootTs, permalink: rootTs === card.messageTs ? card.permalink : null });
+    deps.store.addRequestMessage({ requestId: request.id, messageTs: card.messageTs, author: card.author, text: card.text });
+    deps.store.linkCardToRequest(id, request.id);
+    if (!request.summary) deps.store.updateRequest(request.id, { summary: card.draft });
+    n++;
+  }
+  if (n) deps.log("requests backfilled for older cards", { cards: n });
+  return n;
 }

@@ -68,6 +68,10 @@ class FakeSlackApi implements SlackApi {
   async openView(triggerId: string, view: Record<string, unknown>) {
     this.views.push({ triggerId, view });
   }
+  homes: { userId: string; view: Record<string, unknown> }[] = [];
+  async publishHome(userId: string, view: Record<string, unknown>) {
+    this.homes.push({ userId, view });
+  }
 }
 
 /** A stand-in for the agent loop: every message gets a question card with one reply for the client. */

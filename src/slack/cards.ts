@@ -3,13 +3,14 @@ import type { Decision } from "../agent/policy.ts";
 import { leadTopicsOf } from "../agent/policy.ts";
 import type { Action } from "../agent/proposal.ts";
 import type { EngagementConfig } from "../config/config.ts";
-import type { Card, CardAction } from "../store/store.ts";
+import type { Card, CardAction, RequestRecord } from "../store/store.ts";
 
 export const ACTION_APPROVE = "card_approve";
 export const ACTION_EDIT = "card_edit";
 export const ACTION_REJECT = "card_reject";
 export const ACTION_CHOOSE_TASK = "card_choose_task";
 export const ACTION_CHOOSE_OWNER = "card_choose_owner";
+export const ACTION_CLOSE_REQUEST = "request_close";
 export const MODAL_EDIT = "card_edit_submit";
 export const SHORTCUT_ID = "send_to_assistant";
 export const INCLUDE_BLOCK = "include_block";
@@ -36,6 +37,8 @@ export interface CardView {
   engagement?: EngagementConfig;
   /** e.g. https://example.slack.com/ from auth.test, to link Slack sources. */
   slackTeamUrl?: string;
+  /** The request (thread) this card belongs to, with how many messages and cards it has. */
+  request?: { record: RequestRecord; messages: number; cards: number };
 }
 
 /**
@@ -154,7 +157,7 @@ export function renderCard(view: CardView): { text: string; blocks: SlackBlock[]
 
   if (analysis?.kind === "fallback") {
     blocks.push({ type: "header", text: { type: "plain_text", text: "Check this message yourself" } });
-    blocks.push(context(`From ${who} in <#${card.channel}>${link}`));
+    blocks.push(context(`From ${who} in <#${card.channel}>${link}${requestLine(view)}`));
     blocks.push(section(quoteMessage(card.text)));
     blocks.push(section(`:warning: ${safe(analysis.text)}`));
     blocks.push(open ? actionsBlock(card.id, [button(ACTION_REJECT, "Dismiss", card.id)]) : context("Dismissed."));
@@ -168,7 +171,7 @@ export function renderCard(view: CardView): { text: string; blocks: SlackBlock[]
     type: "header",
     text: { type: "plain_text", text: decision ? `${CLASS_LABEL[decision.classification] ?? "Client message"} from the client channel` : "New client message" },
   });
-  blocks.push(context(`From ${who} in <#${card.channel}>${link}`));
+  blocks.push(context(`From ${who} in <#${card.channel}>${link}${requestLine(view)}`));
   blocks.push(section(quoteMessage(card.text)));
   if (decision) blocks.push(section(`*Summary*\n${safe(decision.summary)}`));
 
@@ -236,12 +239,24 @@ export function renderCard(view: CardView): { text: string; blocks: SlackBlock[]
     blocks.push(actionsBlock(card.id, buttons));
   } else {
     blocks.push(context(statusLine(card, view.actions)));
+    if (view.request?.record.status === "open") blocks.push(actionsBlock(card.id, [closeRequestButton(view.request.record.id)]));
   }
   blocks.push(footer());
 
   // Slack allows 50 blocks; keep the buttons and footer if anything has to go.
   const out = blocks.length > 50 ? [...blocks.slice(0, 47), context("(Card shortened.)"), ...blocks.slice(-2)] : blocks;
   return { text: `${decision ? CLASS_LABEL[decision.classification] : "New message"} in <#${card.channel}>`, blocks: out };
+}
+
+function requestLine(view: CardView): string {
+  const r = view.request;
+  if (!r) return "";
+  const parts = [`request #${r.record.id}`];
+  if (r.messages > 1) parts.push(`${r.messages} messages in this thread`);
+  if (r.cards > 1) parts.push(`${r.cards} cards`);
+  if (r.record.issue) parts.push(r.record.issue);
+  if (r.record.status === "closed") parts.push("*closed*");
+  return ` · ${parts.join(" · ")}`;
 }
 
 function statusLine(card: Card, rows: CardAction[]): string {
@@ -350,5 +365,21 @@ export function editModal(view: CardView): Record<string, unknown> {
     submit: { type: "plain_text", text: "Save" },
     close: { type: "plain_text", text: "Cancel" },
     blocks,
+  };
+}
+
+/** The Close request button, with the confirmation the plan asks for. */
+export function closeRequestButton(requestId: number): SlackBlock {
+  return {
+    type: "button",
+    action_id: ACTION_CLOSE_REQUEST,
+    text: { type: "plain_text", text: "Close request" },
+    value: String(requestId),
+    confirm: {
+      title: { type: "plain_text", text: "Close this request?" },
+      text: { type: "plain_text", text: "Close it only when the action was done and the client has the outcome. Its open follow-ups are cancelled." },
+      confirm: { type: "plain_text", text: "Close" },
+      deny: { type: "plain_text", text: "Cancel" },
+    },
   };
 }

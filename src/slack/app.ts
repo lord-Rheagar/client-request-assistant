@@ -1,11 +1,14 @@
 import bolt from "@slack/bolt";
 import type { Config } from "../config/config.ts";
 import type { LinearWriter } from "../executor/linear.ts";
+import { heartbeat, type HealthCheck, sendDueReminders, socketCheck, type SocketState } from "../scheduler/scheduler.ts";
 import type { Store } from "../store/store.ts";
+import { publishHomes } from "./home.ts";
 import {
   ACTION_APPROVE,
   ACTION_CHOOSE_OWNER,
   ACTION_CHOOSE_TASK,
+  ACTION_CLOSE_REQUEST,
   ACTION_EDIT,
   ACTION_REJECT,
   FIELD_INPUT,
@@ -22,6 +25,8 @@ import {
   type Deps,
   handleCardAction,
   handleChoice,
+  handleCloseRequest,
+  backfillRequests,
   handleEditSubmit,
   handleShortcut,
   type MessageEventPayload,
@@ -38,7 +43,7 @@ export interface RunningApp {
 }
 
 /** Wraps Bolt's Web API client in the small interface the handlers use. */
-function slackApi(client: InstanceType<typeof App>["client"]): SlackApi {
+export function slackApi(client: InstanceType<typeof App>["client"]): SlackApi {
   return {
     async postMessage(a) {
       const r = await client.chat.postMessage({
@@ -65,6 +70,9 @@ function slackApi(client: InstanceType<typeof App>["client"]): SlackApi {
     async openView(triggerId, view) {
       await client.views.open({ trigger_id: triggerId, view: view as never });
     },
+    async publishHome(userId, view) {
+      await client.views.publish({ user_id: userId, view: view as never });
+    },
   };
 }
 
@@ -82,6 +90,11 @@ export async function startSlackApp(opts: {
   log: Deps["log"];
   agent: AgentRunner;
   linear: LinearWriter;
+  /** Service checks for the heartbeat; the Socket Mode check is added here. */
+  healthChecks: HealthCheck[];
+  /** Seconds between reminder checks and minutes between heartbeats. */
+  reminderEverySeconds?: number;
+  heartbeatEveryMinutes?: number;
   acceptSyntheticPersonas?: boolean;
 }): Promise<RunningApp> {
   const app = new App({
@@ -174,16 +187,66 @@ export async function startSlackApp(opts: {
     });
   });
 
+  app.action(ACTION_CLOSE_REQUEST, async ({ ack, body, action }) => {
+    await ack();
+    await handleCloseRequest(deps, { requestId: Number((action as { value?: string }).value), userId: body.user.id });
+  });
+
+  // Needs the app_home_opened event in the manifest; without it the Home tab is still published on every change.
+  app.event("app_home_opened", async ({ event }) => {
+    if ((event as { tab?: string }).tab === "home") await publishHomes(deps);
+  });
+
+  // Socket Mode state for the heartbeat: Bolt reconnects by itself, the PM is told if it stays down.
+  const socket: SocketState = { connected: false, disconnectedSince: null };
+  const sm = (app as unknown as { receiver?: { client?: { on(e: string, f: () => void): void } } }).receiver?.client;
+  sm?.on("connected", () => {
+    socket.connected = true;
+    socket.disconnectedSince = null;
+  });
+  sm?.on("disconnected", () => {
+    if (socket.connected || !socket.disconnectedSince) socket.disconnectedSince = new Date();
+    socket.connected = false;
+    opts.log("socket mode disconnected");
+  });
+  const checks = [...opts.healthChecks, socketCheck(socket)];
+
   // Anything accepted before a restart but not finished goes back on the queue.
   for (const ev of opts.store.pendingEvents()) {
     void queue.enqueue(`${ev.channel}:${ev.ts}`, () => processEvent(deps, ev.eventId));
   }
 
   await app.start();
+  socket.connected = true;
   opts.log("connected to Slack", { botUserId: auth.user_id, workspace: auth.team });
+
+  backfillRequests(deps);
+  // Timers: one reminder pass and one heartbeat at a time, never overlapping.
+  let busy = false;
+  const guarded = (name: string, f: () => Promise<unknown>) => async () => {
+    if (busy) return;
+    busy = true;
+    try {
+      await f();
+    } catch (e) {
+      opts.log(`${name} crashed`, { error: String(e) });
+    } finally {
+      busy = false;
+    }
+  };
+  const remind = guarded("reminders", () => sendDueReminders(deps));
+  const beat = guarded("heartbeat", () => heartbeat(deps, checks));
+  await beat();
+  await remind();
+  await publishHomes(deps);
+  const timers = [
+    setInterval(remind, (opts.reminderEverySeconds ?? 60) * 1000),
+    setInterval(beat, (opts.heartbeatEveryMinutes ?? 5) * 60_000),
+  ];
 
   return {
     async stop() {
+      for (const t of timers) clearInterval(t);
       await queue.idle();
       await app.stop();
     },

@@ -39,6 +39,10 @@ class FakeSlack implements SlackApi {
   async openView(_t: string, view: Record<string, unknown>) {
     this.views.push(view);
   }
+  homes: { userId: string; view: Record<string, unknown> }[] = [];
+  async publishHome(userId: string, view: Record<string, unknown>) {
+    this.homes.push({ userId, view });
+  }
   /** Posts outside the PM's DM: what the executor sent. */
   writes() {
     return this.posted.filter((p) => p.channel !== ID.pm);
