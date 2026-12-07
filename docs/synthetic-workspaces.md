@@ -17,11 +17,13 @@ contains the word "synthetic", but the real protection is using workspaces you c
 6. Optional but recommended: invite up to four more members and set their **display names** to
    `Dana` (client), `Tomas` (engineer), `Ruth` (lead) and `Sam` (incident responder). Gmail "plus"
    addresses work (`you+dana@gmail.com`). The seed finds them by name, adds them to the channel and
-   fills in their IDs in the generated config. Phase 0's config check requires a Slack ID for the
+   fills in their IDs in the generated config. The config check requires a Slack ID for the
    engineer, lead and incident responder, so without these accounts you must edit the config by hand.
 
-The persona messages in the channel are posted by the app under names such as "Dana (client, synthetic)".
-Slack cannot post as another member, so these are labelled bot messages, not messages from real accounts.
+The backlog messages in the channel are posted by the app under names such as "Dana (client, synthetic)".
+Slack cannot post as another member, so these are labelled bot messages. To post scenario messages from the
+real Dana, Tomas, Ruth and Sam accounts, add their user tokens to `.env` (see `.env.example`); revoke them
+when the demo is over.
 
 ### 2. Linear
 
@@ -81,9 +83,8 @@ Kestrel Lend is a made-up lending protocol. The review covers version A (tag `v2
 walkthrough on Friday 2027-01-15. The start state is built so each of the seven scenario tests has the
 context it needs; `fixtures/kestrel-lend.ts` lists which fixture serves which scenario.
 
-## Not verified against live services yet
+## Tested on live workspaces
 
-The seed scripts are tested against in-memory fakes and stubbed HTTP, which pin down the request shapes.
-They have not been run against real Slack, Linear or Notion workspaces. The first live run may surface
-differences (for example how Linear returns markdown, or a missing Slack scope). `verify-demo` after a
-fresh seed is the check: it should report that the workspaces match the fixture.
+The seed scripts are unit-tested against in-memory fakes and stubbed HTTP, and have been run on live Slack,
+Linear and Notion workspaces: a fresh seed verified clean, and after changes to Linear and Slack,
+`verify-demo` listed them, `reset-demo` restored them and `verify-demo` matched the fixture again.
